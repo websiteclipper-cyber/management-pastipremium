@@ -1,0 +1,20 @@
+{
+  "name": "ruang-kerja",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "demo": "node src/server.js --demo",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
+    "@phosphor-icons/web": "^2.1.2",
+    "web-push": "^4.0.0"
+  }
+}

@@ -1,0 +1,532 @@
+import {
+  escape, icon, avatar, button, empty, rupiah, dateLabel, clockLabel, localInput, timer, duration, worked, submissionShift,
+  ownerHome, employeeHome, attendanceView, contentView, incentiveView, employeesView, settingsView, sopView,
+} from './views.js';
+
+const shell = document.querySelector('#app');
+const dialog = document.querySelector('#dialog');
+const toast = document.querySelector('#toast');
+const routes = {
+  owner: [['ringkasan','squares-four','Ringkasan'], ['absensi','clock','Absensi'],
+    ['konten','video-camera','Konten'], ['insentif','wallet','Insentif'], ['karyawan','users','Karyawan'],
+    ['pengaturan','gear-six','Pengaturan'], ['sop','book-open','SOP kerja']],
+  employee: [['hari-ini','house','Hari ini'], ['konten','video-camera','Konten saya'],
+    ['insentif','wallet','Insentif saya'], ['riwayat','clock-counter-clockwise','Riwayat kerja'], ['sop','book-open','SOP kerja']],
+};
+let session;
+let data;
+let filter = {};
+let selection = new Set();
+let contentTab = '';
+let drawer = false;
+let inbox = false;
+let refreshId = 0;
+let clockDelta = 0;
+let toastTimer;
+let activeSubmit;
+let worker;
+
+const role = () => session.user.role;
+const owner = () => role() === 'owner';
+const route = () => {
+  const requested = location.hash.slice(1);
+  return routes[role()].some(([name]) => name === requested) ? requested : routes[role()][0][0];
+};
+const trim = (name, fields) => String(fields.get(name) ?? '').trim();
+const person = id => data.team.find(u => u.id === id);
+const brand = name => `<span class="brand-mark">${icon('check-square-offset')}</span><span class="brand-name">${escape(name)}</span>`;
+
+async function api(path, payload) {
+  const request = payload == null ? {} : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  };
+  const response = await fetch('/api' + path, request);
+  let result;
+  try { result = await response.json(); } catch { throw new Error('Respons server tidak dapat dibaca.'); }
+  if (!response.ok) {
+    if (response.status === 401 && session?.user) {
+      session.user = null;
+      if (dialog.open) dialog.close();
+      render();
+    }
+    throw new Error(result.error || 'Permintaan belum berhasil.');
+  }
+  return result;
+}
+
+function say(message, isError = false) {
+  clearTimeout(toastTimer);
+  toast.classList.toggle('error', isError);
+  toast.innerHTML = `${icon(isError ? 'warning-circle' : 'check-circle')}<span>${escape(message)}</span>`;
+  toast.hidden = false;
+  toastTimer = setTimeout(() => { toast.hidden = true; }, isError ? 6500 : 3800);
+}
+
+async function refresh(repaint = true) {
+  const id = ++refreshId;
+  const params = new URLSearchParams(Object.entries(filter).filter(([, value]) => value));
+  const next = await api('/state?' + params);
+  if (id !== refreshId || !session.user) return;
+  data = next;
+  clockDelta = next.now - Date.now();
+  if (repaint) render();
+}
+
+function resetContext() {
+  data = undefined;
+  filter = {};
+  selection.clear();
+  contentTab = '';
+  drawer = false;
+  inbox = false;
+}
+
+async function startSession(user, resetHash = true) {
+  session.user = user;
+  resetContext();
+  if (resetHash) history.replaceState(null,'', location.pathname + '#' + routes[user.role][0][0]);
+  await refresh();
+}
+
+function loginScreen() {
+  const setup = session.needsSetup;
+  const field = (label, name, type = 'text', auto = '', props = '') => `<label>${label}<input name="${name}" type="${type}" ${auto ? 'autocomplete="' + auto + '"' : ''} ${props} required></label>`;
+  return `<main class="auth">
+    <section class="auth-main">
+      <div class="brand auth-brand">${brand(session.name)}</div>
+      <div class="auth-form">
+        <h1>${setup ? 'Buat akun owner' : 'Masuk ke Ruang Kerja'}</h1>
+        <p>${setup ? 'Siapkan akun pertama untuk mengelola tim.' : 'Catat jam kerja dan pantau hasil produksi tim.'}</p>
+        <form data-form="${setup ? 'setup' : 'login'}" class="stack">
+          ${setup ? field('Nama bisnis','business','text','organization','maxlength="60"') + field('Nama owner','name','text','name','maxlength="80"') : ''}
+          ${field('Username','username','text','username','autocapitalize="none" maxlength="40"')}
+          ${field('Password','password','password',setup ? 'new-password' : 'current-password',setup ? 'minlength="10" maxlength="128"' : 'maxlength="128"')}
+          ${setup && session.setupToken ? field('Kode setup','token','password','off') : ''}
+          <button class="button primary auth-submit" type="submit">${setup ? 'Buat akun dan masuk' : 'Masuk'} ${icon('arrow-right')}</button>
+          <p role="alert" class="form-error" hidden></p>
+        </form>
+        ${session.demo ? `<div class="demo-choices"><span>Coba dengan data demo</span>
+          ${button('Sebagai owner','squares-four','demo-owner','secondary')}
+          ${button('Sebagai karyawan','identification-card','demo-employee','secondary')}</div>` : ''}
+      </div>
+      <footer>${icon('shield-check')} Akses internal tim</footer>
+    </section>
+    <aside class="auth-art"><div class="auth-ring"></div><div class="auth-art-copy"><span class="brand-mark">${icon('check-square-offset')}</span>
+      <h2>Kerja tercatat.<br>Tim lebih rapi.</h2><p>Absensi, target video, dan insentif dalam satu tempat.</p></div></aside>
+  </main>`;
+}
+
+function inboxView() {
+  const unread = data.notifications.filter(n => !n.read_at).length;
+  return `<div class="inbox"><div class="inbox-head"><h2>Notifikasi</h2>
+    <button type="button" class="text-link" data-act="read" ${unread ? '' : 'disabled'}>Tandai dibaca</button></div>
+    <div class="inbox-items">${data.notifications.length ? data.notifications.map(n => `<a href="#${escape(n.route)}" class="inbox-item ${n.read_at ? '' : 'unread'}" data-act="inbox-link">
+      <span class="bell-dot"></span><span><strong>${escape(n.title)}</strong><small>${escape(n.body)}</small><time>${dateLabel(n.created_at)} · ${clockLabel(n.created_at)} WIB</time></span></a>`).join('')
+      : empty('bell','Belum ada notifikasi')}</div>
+    <div class="inbox-foot">${button('Pengaturan notifikasi','gear-six','notifications','secondary')}</div></div>`;
+}
+
+function sidebar(active) {
+  const user = session.user;
+  const name = data.settings.name;
+  const nav = routes[role()];
+  return `<aside class="sidebar ${drawer ? 'open' : ''}">
+    <a class="brand" href="#${nav[0][0]}" aria-label="${escape(name)}">${brand(name)}</a>
+    <div class="workspace"><span class="workspace-icon">${icon(owner() ? 'buildings' : 'briefcase')}</span>
+      <div><strong>${owner() ? 'Ruang owner' : 'Ruang karyawan'}</strong><small>Operasional tim</small></div>
+      <span class="workspace-status" title="Aktif"></span>
+    </div>
+    <nav aria-label="Navigasi utama"><div class="nav-label">MENU UTAMA</div>
+      ${nav.map(([path, glyph, label],index) => `${index === (owner() ? 5 : 4) ? '<div class="nav-divider"></div>' : ''}
+       <a href="#${path}" ${path === active ? 'class="active" aria-current="page"' : ''}>${icon(glyph)}<span>${label}</span>
+       ${path === 'konten' && owner() && data.videos.some(v => v.status === 'pending') ? `<b class="nav-count">${data.videos.filter(v => v.status === 'pending').length}</b>` : ''}</a>`).join('')}
+    </nav>
+    <div class="sidebar-foot">
+      ${session.demo ? `<button class="demo-switch" type="button" data-act="demo-${owner() ? 'employee' : 'owner'}">${icon('arrows-left-right')} Coba tampilan ${owner() ? 'karyawan' : 'owner'}</button>` : ''}
+      <button class="profile" type="button" data-act="profile">${avatar(user.name,user.id,'profile-avatar')}<span><strong>${escape(user.name)}</strong>
+        <small>${owner() ? 'Owner' : 'Karyawan'}</small></span>${icon('dots-three-vertical')}</button>
+    </div>
+    </aside>`;
+}
+
+function render() {
+  if (!session) return;
+  if (!session.user) {
+    shell.innerHTML = loginScreen();
+    return;
+  }
+  if (!data) return;
+  const active = route();
+  const page = {
+    ringkasan: () => ownerHome(data,session.user), 'hari-ini': () => employeeHome(data,session.user),
+    absensi: () => attendanceView(data,true), riwayat: () => attendanceView(data,false),
+    konten: () => contentView(data,owner(),contentTab || (owner() ? 'pending' : 'day'),selection,session.user),
+    insentif: () => incentiveView(data,owner()), karyawan: () => employeesView(data),
+    pengaturan: () => settingsView(data), sop: () => sopView(data),
+  };
+  const unread = data.notifications.filter(n => !n.read_at).length;
+  const label = routes[role()].find(([path]) => path === active)[2];
+  shell.innerHTML = `<div class="layout">${sidebar(active)}${drawer ? '<button aria-label="Tutup menu" type="button" class="drawer-shade" data-act="menu"></button>' : ''}
+    <div class="main">
+      <header class="topbar"><div class="top-left"><button class="icon-button mobile-menu" type="button" aria-label="Menu utama" data-act="menu">${icon('list')}</button>
+        <span class="crumb">${icon('house')}<span>Ruang kerja</span>${icon('caret-right')}<strong>${label}</strong></span></div>
+        <div class="top-right">${session.demo ? `<span class="demo-pill"><span></span> Mode demo</span>` : ''}
+          <button class="icon-button bell ${inbox ? 'selected' : ''}" type="button" aria-label="Notifikasi${unread ? ', ' + unread + ' baru' : ''}" aria-expanded="${inbox}" data-act="inbox">
+            ${icon('bell')}${unread ? '<span></span>' : ''}</button>
+          ${inbox ? inboxView() : ''}
+        </div>
+      </header>
+      <main class="main-inner" id="main-content">${page[active]()}</main>
+    </div></div>`;
+  document.title = label + ' · ' + data.settings.name;
+}
+
+function modal(title, description, form, fields, label, { meta = '', warning = false } = {}) {
+  dialog.innerHTML = `<div class="modal-head"><div><h2 id="modal-title">${title}</h2>${description ? `<p>${description}</p>` : ''}</div>
+    <button type="button" class="icon-button" aria-label="Tutup" data-act="close">${icon('x')}</button></div>
+    <form class="modal-form stack" data-form="${form}" ${meta}>${fields}<p role="alert" class="form-error" hidden></p>
+    <div class="modal-actions">${button('Batal','','close','secondary')}<button class="button ${warning ? 'danger' : 'primary'}" type="submit">${label}</button></div></form>`;
+  dialog.setAttribute('aria-labelledby','modal-title');
+  if (!dialog.open) dialog.showModal();
+}
+
+const area = (label, name, props = '') => `<label>${label}<textarea name="${name}" rows="3" maxlength="300" ${props}></textarea></label>`;
+const input = (label, name, type, value = '', props = '') => `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}" ${props}></label>`;
+
+function openProfile() {
+  dialog.innerHTML = `<div class="modal-head"><div><h2 id="modal-title">Akun saya</h2><p>@${escape(session.user.username)}</p></div>
+    <button type="button" class="icon-button" aria-label="Tutup" data-act="close">${icon('x')}</button></div>
+    <div class="modal-form profile-actions">${button('Ganti password','key','password','secondary')}
+    ${button('Pengaturan notifikasi','bell','notifications','secondary')}${button('Keluar','sign-out','logout','secondary')}</div>`;
+  dialog.setAttribute('aria-labelledby','modal-title');
+  if (!dialog.open) dialog.showModal();
+}
+
+function openNotifications() {
+  const available = Boolean(session.pushKey && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window);
+  dialog.innerHTML = `<div class="modal-head"><div><h2 id="modal-title">Pengingat di perangkat</h2>
+    <p>Aktifkan pengingat absensi dan konten agar pemberitahuan bisa muncul saat aplikasi ditutup.</p></div>
+    <button type="button" class="icon-button" aria-label="Tutup" data-act="close">${icon('x')}</button></div>
+    <div class="modal-form profile-actions">
+      ${available ? button('Aktifkan pengingat','bell-ringing','push-on','primary') + button('Matikan di perangkat ini','bell-slash','push-off','secondary')
+        : `<p class="quiet">${session.demo ? 'Pengiriman push dinonaktifkan di mode demo. Pengingat tetap muncul di kotak notifikasi.' : 'Browser ini belum menyediakan push untuk alamat ini. Buka aplikasi melalui HTTPS atau localhost. Gunakan kotak notifikasi untuk membaca pengingat.'}</p>`}
+    </div>`;
+  dialog.setAttribute('aria-labelledby','modal-title');
+  if (!dialog.open) dialog.showModal();
+}
+
+async function setupPush(enable) {
+  if (!worker) throw new Error('Pengingat belum tersedia di browser ini.');
+  if (enable && await Notification.requestPermission() !== 'granted') throw new Error('Izin notifikasi belum diberikan oleh browser.');
+  const registration = await worker;
+  let subscription = await registration.pushManager.getSubscription();
+  if (!enable) {
+    if (subscription) {
+      await api('/push/remove', { endpoint: subscription.endpoint });
+      await subscription.unsubscribe();
+    }
+    return;
+  }
+  const raw = atob(session.pushKey.replace(/-/g,'+').replace(/_/g,'/'));
+  const key = Uint8Array.from(raw, char => char.charCodeAt(0));
+  if (!subscription) subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await api('/push', subscription.toJSON());
+}
+
+async function call(path, payload, message) {
+  const result = await api(path,payload);
+  if (dialog.open) dialog.close();
+  await refresh();
+  if (message) say(message);
+  return result;
+}
+
+function review(ids) {
+  if (!ids.length) return;
+  modal('Review ' + ids.length + ' video','Periksa akun, akses, dan brief sebelum mengambil keputusan.','review',
+    `<label>Keputusan<select name="status"><option value="approved">Setujui</option><option value="revision">Minta revisi</option><option value="rejected">Tolak</option></select></label>
+      ${area('Alasan (wajib untuk revisi atau penolakan)','reason')}`,'Simpan keputusan',{ meta: 'data-ids="' + ids.join(',') + '"' });
+}
+
+function exportCsv(type) {
+  const first = data.from;
+  const last = data.to;
+  const rows = type === 'attendance'
+    ? [['Nama','Tanggal kerja','Check-in WIB','Check-out WIB','Menit efektif','Konten disetujui','Target','Alasan'],
+      ...(owner() ? data.attendance : data.history).filter(a => !a.provisional).map(a => [a.name,a.day,clockLabel(a.start_at),clockLabel(a.end_at),
+        Math.floor(worked(a,data.now)/60_000),a.approved,a.target,a.early_reason])]
+    : [['Nama','Tanggal kerja','Link','Nominal','Status'],
+      ...data.bonusVideos.map(v => [v.name,v.day,v.url,v.amount,v.payment_id ? 'Dibayar' : 'Belum dibayar'])];
+  const cell = value => {
+    let content = String(value ?? '');
+    if (/^\s*[=+@-]/.test(content)) content = "'" + content;
+    return '"' + content.replace(/"/g,'""') + '"';
+  };
+  const csv = new Blob(['\uFEFF' + rows.map(row => row.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(csv);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = (type === 'attendance' ? 'absensi-' + (owner() ? data.day : first + '_' + last) : 'insentif-' + first + '_' + last) + '.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+}
+
+const actions = {
+  menu: () => { drawer = !drawer; render(); },
+  inbox: () => { inbox = !inbox; render(); },
+  read: () => call('/notifications/read',{},'Notifikasi ditandai dibaca.'),
+  'inbox-link': () => { inbox = false; render(); },
+  'demo-owner': async () => startSession((await api('/demo',{ role:'owner' })).user),
+  'demo-employee': async () => startSession((await api('/demo',{ role:'employee' })).user),
+  profile: openProfile,
+  close: () => dialog.close(),
+  notifications: openNotifications,
+  'push-on': async () => { await setupPush(true); dialog.close(); say('Pengingat di perangkat ini aktif.'); },
+  'push-off': async () => { await setupPush(false); dialog.close(); say('Pengingat di perangkat ini dimatikan.'); },
+  logout: async () => {
+    if (session.pushKey && worker) {
+      const registration = await worker.catch(() => null);
+      const sub = await registration?.pushManager.getSubscription();
+      if (sub) await api('/push/remove',{ endpoint: sub.endpoint });
+    }
+    await api('/logout',{});
+    dialog.close();
+    session.user = null;
+    resetContext();
+    history.replaceState(null,'',location.pathname);
+    render();
+  },
+  password: () => modal('Ganti password','Gunakan minimal 10 karakter.','password',
+    input('Password sekarang','current','password','','required autocomplete="current-password"')
+    + input('Password baru','password','password','','required minlength="10" autocomplete="new-password"'),'Simpan password'),
+  'check-in': async () => { await call('/attendance',{action:'in'},'Check-in berhasil.'); },
+  pause: () => call('/attendance',{action:'pause'},'Istirahat dimulai.'),
+  resume: () => call('/attendance',{action:'resume'},'Waktu kerja dilanjutkan.'),
+  'check-out': () => {
+    const shift = data.active;
+    const short = worked(shift, Date.now() + clockDelta) < shift.minutes * 60_000;
+    modal('Check-out',short ? 'Durasi kerja efektif masih di bawah target.' : 'Jam pulang akan dicatat sesuai waktu sekarang.','checkout',
+      short ? area('Alasan pulang lebih awal','reason','required') : '', 'Catat jam pulang');
+  },
+  correct: el => {
+    const id = Number(el.dataset.id);
+    const shift = [data.active, ...data.attendance, ...data.history].find(a => a?.id === id);
+    modal('Ajukan koreksi absensi','Gunakan waktu aktual dalam WIB. Koreksi menunggu persetujuan owner.','correct',
+      input('Jam masuk','start','datetime-local',localInput(shift.start_at),'required')
+      + input('Jam pulang','end','datetime-local',localInput(shift.end_at ?? Date.now() + clockDelta),'required')
+      + input('Istirahat (menit)','breaks','number',shift.corrected_break ?? Math.floor((shift.break_ms + (shift.pause_at ? Math.max(0,(shift.detached_at ?? data.now)-shift.pause_at) : 0)) / 60_000),'required min="0"')
+      + area('Alasan koreksi','reason','required'),'Kirim pengajuan',{meta:'data-id="' + id + '"'});
+  },
+  'correct-missing': () => modal('Ajukan absensi terlewat','Masukkan tanggal dan waktu kerja aktual dalam WIB. Owner akan meninjau pengajuan.','correct',
+    input('Jam masuk','start','datetime-local','','required')
+    + input('Jam pulang','end','datetime-local','','required')
+    + input('Istirahat (menit)','breaks','number',0,'required min="0"')
+    + area('Alasan koreksi','reason','required'),'Kirim pengajuan'),
+  'decide-correction': el => {
+    const reject = el.dataset.status === 'rejected';
+    modal(reject ? 'Tolak koreksi' : 'Setujui koreksi','Keputusan ini akan terlihat di riwayat karyawan.','decide-correction',
+      area(reject ? 'Alasan penolakan' : 'Catatan (opsional)','response',reject ? 'required' : ''),
+      reject ? 'Tolak koreksi' : 'Setujui koreksi',{ meta:'data-id="' + el.dataset.id + '" data-status="' + el.dataset.status + '"', warning:reject });
+  },
+  blocker: () => modal('Lapor kendala','Owner akan melihat laporan ini.','blocker',
+    `<label>Jenis kendala<select name="kind" required><option value="">Pilih kendala</option>
+    <option>Bahan konten belum tersedia</option><option>Akun atau akses bermasalah</option><option>Unggahan gagal</option>
+    <option>Kendala lain</option></select></label>` + area('Keterangan','note','required'),'Kirim laporan'),
+  resolve: el => modal('Tangani kendala','Catatan akan dikirim ke karyawan melalui notifikasi aplikasi.','resolve',
+    area('Catatan penyelesaian','resolution','required'),'Tandai selesai',{meta:'data-id="' + el.dataset.id + '"'}),
+  employee: () => modal('Tambah karyawan','Buat akun untuk akses absensi dan laporan kerja.','employee',
+    input('Nama lengkap','name','text','','required maxlength="80"')
+    + input('Username','username','text','','required minlength="3" maxlength="40" autocapitalize="none"')
+    + input('Password awal','password','password','','required minlength="10" maxlength="128" autocomplete="new-password"'),'Buat akun'),
+  reset: el => modal('Reset password','Buat password baru untuk ' + escape(person(Number(el.dataset.id)).name) + '. Sesi lamanya akan berakhir.','reset',
+    input('Password baru','password','password','','required minlength="10" maxlength="128" autocomplete="new-password"'),
+    'Simpan password',{meta:'data-id="' + el.dataset.id + '"'}),
+  tab: el => { contentTab = el.dataset.tab; selection.clear(); render(); },
+  'active-day': async () => { filter.day = data.active?.day ?? data.today; await refresh(); },
+  'review-one': el => review([Number(el.dataset.id)]),
+  'review-many': () => review([...selection]),
+  resubmit: el => {
+    const v = data.videos.find(v => v.id === Number(el.dataset.id));
+    modal('Kirim ulang video',escape(v.reason || 'Pastikan video sudah diperbaiki sebelum dikirim ulang.'),'resubmit',
+      input('Link video','url','url',v.url,'required maxlength="1600"'),'Kirim ulang',{meta:'data-id="' + v.id + '"'});
+  },
+  payment: el => {
+    const id = Number(el.dataset.id);
+    const videos = data.bonusVideos.filter(v => v.user_id === id && !v.payment_id);
+    const amount = videos.reduce((sum,v) => sum + v.amount, 0);
+    modal('Catat pembayaran',escape(person(id).name) + ' · ' + videos.length + ' video · ' + rupiah(amount) + '. Gunakan setelah pembayaran dilakukan.','payment',
+      area('Catatan pembayaran (opsional)','note'),'Tandai sudah dibayar',{meta:'data-id="' + id + '"'});
+  },
+  'export-attendance': () => exportCsv('attendance'),
+  'export-bonus': () => exportCsv('bonus'),
+};
+
+const forms = {
+  login: async fields => startSession((await api('/login',Object.fromEntries(fields))).user),
+  setup: async fields => {
+    const result = await api('/setup',Object.fromEntries(fields));
+    session.needsSetup = false;
+    await startSession(result.user);
+  },
+  range: async fields => {
+    const next = { ...filter, from:trim('from',fields), to:trim('to',fields) };
+    if (next.from > next.to) throw new Error('Tanggal awal harus sebelum atau sama dengan tanggal akhir.');
+    filter = next;
+    await refresh();
+  },
+  checkout: fields => call('/attendance',{action:'out',reason:trim('reason',fields)},'Jam pulang tercatat.'),
+  correct: (fields, el) => call('/corrections',{shiftId:el.dataset.id ? Number(el.dataset.id) : null,start:fields.get('start'),end:fields.get('end'),
+    breaks:Number(fields.get('breaks')),reason:trim('reason',fields)},'Koreksi diajukan.'),
+  'decide-correction': (fields, el) => call('/corrections/' + el.dataset.id + '/decide',
+    {status:el.dataset.status,response:trim('response',fields)},'Keputusan koreksi disimpan.'),
+  blocker: fields => call('/blockers',Object.fromEntries(fields),'Kendala dilaporkan.'),
+  resolve: (fields, el) => call('/blockers/' + el.dataset.id + '/resolve',Object.fromEntries(fields),'Kendala ditangani.'),
+  employee: fields => call('/employees',Object.fromEntries(fields),'Akun karyawan dibuat.'),
+  reset: (fields, el) => call('/employees/' + el.dataset.id + '/password',Object.fromEntries(fields),'Password karyawan diperbarui.'),
+  password: fields => call('/password',Object.fromEntries(fields),'Password diperbarui.'),
+  review: async (fields, el) => {
+    await api('/videos/review',{ids:el.dataset.ids.split(',').map(Number),...Object.fromEntries(fields)});
+    selection.clear();
+    dialog.close();
+    await refresh();
+    say('Keputusan review disimpan.');
+  },
+  resubmit: (fields,el) => call('/videos/' + el.dataset.id + '/resubmit',Object.fromEntries(fields),'Video dikirim ulang.'),
+  payment: (fields,el) => {
+    const id = Number(el.dataset.id);
+    const ids = data.bonusVideos.filter(v => v.user_id === id && !v.payment_id).map(v => v.id);
+    return call('/payments',{userId:id,from:data.from,to:data.to,videoIds:ids,note:trim('note',fields)},'Pembayaran dicatat.');
+  },
+  settings: fields => call('/settings',{name:trim('name',fields),minutes:Number(fields.get('minutes')),target:Number(fields.get('target')),
+    rate:Number(fields.get('rate')),days:fields.getAll('days').map(Number),cutoff:trim('cutoff',fields)},'Pengaturan disimpan.'),
+  'submit-links': async fields => {
+    const shift = submissionShift(data);
+    const result = await api('/videos',{links:fields.get('links'),shiftId:shift?.id});
+    filter.day = shift?.day ?? data.today;
+    contentTab = 'day';
+    await refresh();
+    if (result.errors.length) {
+      const original = String(fields.get('links')).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      const textarea = document.querySelector('#links');
+      if (textarea) textarea.value = result.errors.map(e => original[e.line - 1]).join('\n');
+      const descriptions = result.errors.slice(0, 8).map(e => 'Baris ' + e.line + ': ' + e.message);
+      if (result.errors.length > 8) descriptions.push('+' + (result.errors.length - 8) + ' baris lain');
+      say(result.inserted + ' link terkirim. ' + descriptions.join(' '),true);
+    } else {
+      say(result.inserted + ' link video dikirim.');
+    }
+  },
+};
+
+document.addEventListener('click', event => {
+  const el = event.target.closest('[data-act]');
+  if (el) {
+    const fn = actions[el.dataset.act];
+    if (!fn || el.disabled) return;
+    if (el.tagName !== 'A') event.preventDefault();
+    Promise.resolve().then(() => fn(el)).catch(error => say(error.message,true));
+  } else if (drawer && event.target.closest('.sidebar nav a')) {
+    drawer = false;
+    render();
+  } else if (inbox && !event.target.closest('.top-right')) {
+    inbox = false;
+    document.querySelector('.inbox')?.remove();
+    document.querySelector('.bell')?.setAttribute('aria-expanded','false');
+  }
+});
+
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  const fn = forms[form.dataset.form];
+  if (!fn) return;
+  event.preventDefault();
+  if (activeSubmit) return;
+  const fields = new FormData(form);
+  const error = form.querySelector('.form-error');
+  const submit = form.querySelector('button[type=submit]');
+  if (error) error.hidden = true;
+  if (submit) submit.disabled = true;
+  activeSubmit = form;
+  try {
+    await fn(fields,form);
+  } catch (failure) {
+    if (error) {
+      error.textContent = failure.message;
+      error.hidden = false;
+    } else say(failure.message,true);
+  } finally {
+    activeSubmit = null;
+    if (submit) submit.disabled = false;
+  }
+});
+
+document.addEventListener('change', event => {
+  const el = event.target;
+  if (el.matches('[data-day]') && el.value) {
+    filter.day = el.value;
+    selection.clear();
+    refresh().catch(error => say(error.message,true));
+  } else if (el.matches('[data-select]')) {
+    const id = Number(el.dataset.select);
+    if (el.checked && selection.size >= 200) {
+      el.checked = false;
+      say('Pilih maksimal 200 video sekali review.',true);
+      return;
+    }
+    if (el.checked) selection.add(id);
+    else selection.delete(id);
+    render();
+    document.querySelector('[data-select="' + id + '"]')?.focus({preventScroll:true});
+  } else if (el.matches('[data-select-all]')) {
+    selection = el.checked ? new Set(data.videos.filter(v => v.status === 'pending').slice(0,200).map(v => v.id)) : new Set();
+    render();
+    document.querySelector('[data-select-all]')?.focus({preventScroll:true});
+  }
+});
+
+window.addEventListener('hashchange', () => {
+  if (!session?.user) return;
+  inbox = false;
+  drawer = false;
+  selection.clear();
+  contentTab = '';
+  render();
+  window.scrollTo(0,0);
+  refresh().catch(error => say(error.message,true));
+});
+
+setInterval(() => {
+  if (!data || !session?.user || owner() || route() !== 'hari-ini') return;
+  const label = document.querySelector('#live-timer');
+  const shift = data.active ?? data.attendance.find(a => a.day === data.today);
+  if (label && shift) {
+    label.textContent = timer(worked(shift,Date.now()+clockDelta));
+    if (shift.pause_at && !shift.detached_at && !shift.end_at) {
+      const breakLabel = document.querySelector('#live-break');
+      if (breakLabel) breakLabel.textContent = duration(shift.break_ms + Math.max(0,Date.now()+clockDelta-shift.pause_at));
+    }
+  }
+},1000);
+
+setInterval(() => {
+  if (!session?.user || document.hidden || dialog.open || activeSubmit || inbox || drawer) return;
+  const active = document.activeElement;
+  if (active?.closest('form') || active?.matches('input,textarea,select') || document.querySelector('#links')?.value) return;
+  if (owner() && route() === 'pengaturan') return;
+  refresh().catch(error => say(error.message,true));
+},30_000);
+
+async function boot() {
+  session = await api('/session');
+  if ('serviceWorker' in navigator) worker = navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready);
+  if (worker) worker.catch(() => {});
+  const demo = new URLSearchParams(location.search).get('demo');
+  if (session.demo && ['owner','employee'].includes(demo)) {
+    history.replaceState(null,'',location.pathname + location.hash);
+    await startSession((await api('/demo',{role:demo})).user, !location.hash);
+  } else if (session.user) {
+    await refresh();
+  } else render();
+}
+
+boot().catch(error => { shell.innerHTML = `<div class="loading" role="alert">${escape(error.message)}</div>`; });
