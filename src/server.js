@@ -11,7 +11,7 @@ import { scheduleReminders, validSubscription, deliverPush } from './reminders.j
 import { emailRecovery, gmailRecoveryMailer, invalidateOwnerRecovery, ownerRecoveryKey } from './recovery-email.js';
 import {
   RequestError, requireValue, clean, integer, appState, attendanceAction, submitLinks, resubmit,
-  reviewVideos, addBlocker, resolveBlocker, requestCorrection, decideCorrection, recordPayment, findUserEmployee,
+  reviewVideos, addBlocker, resolveBlocker, requestCorrection, decideCorrection, recordPayment, findActiveEmployee, archiveEmployee,
   addDailyRequest, decideDailyRequest,
 } from './operations.js';
 
@@ -160,7 +160,7 @@ export async function createApp(options = {}) {
       const supplied = req.headers.cookie?.match(cookiePattern)?.[1];
       const oldToken = supplied ? hash(supplied) : null;
       const user = oldToken
-        ? await db.get('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?', oldToken, Date.now())
+        ? await db.get('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.archived_day IS NULL', oldToken, Date.now())
         : null;
       const secure = Boolean(req.socket?.encrypted || trusted?.startsWith('https://'));
       const peer = req.socket?.remoteAddress || 'local';
@@ -221,7 +221,8 @@ export async function createApp(options = {}) {
           requireValue(demo, 'Mode demo tidak aktif.', 404);
           requireValue(data.role === 'employee' || data.role === 'owner', 'Pilih peran demo.');
           const session = await db.transaction(async tx => {
-            const preview = await tx.get('SELECT * FROM users WHERE username=?', data.role === 'owner' ? 'owner' : 'nadia');
+            const preview = await tx.get('SELECT * FROM users WHERE role=? AND archived_day IS NULL ORDER BY id LIMIT 1', data.role);
+            requireValue(preview, 'Tidak ada akun demo aktif untuk peran ini.', 404);
             await tx.run('DELETE FROM login_attempts WHERE key=?', key);
             return makeSession(tx, preview, oldToken);
           });
@@ -246,10 +247,10 @@ export async function createApp(options = {}) {
         }
         const username = clean(data.username, 40).toLowerCase();
         const password = typeof data.password === 'string' ? data.password.slice(0, 129) : '';
-        const found = await db.get('SELECT * FROM users WHERE username=?', username);
+        const found = await db.get('SELECT * FROM users WHERE username=? AND archived_day IS NULL', username);
         requireValue(checkPassword(password, found?.password ?? dummyHash) && found, 'Username atau password salah.', 401);
         const session = await db.transaction(async tx => {
-          const current = await tx.get('SELECT password FROM users WHERE id=?', found.id);
+          const current = await tx.get('SELECT password FROM users WHERE id=? AND archived_day IS NULL', found.id);
           requireValue(current?.password === found.password, 'Username atau password salah.', 401);
           await tx.run('DELETE FROM login_attempts WHERE key=?', key);
           return makeSession(tx, found, oldToken);
@@ -272,8 +273,8 @@ export async function createApp(options = {}) {
       if (path === '/api/password') {
         validatePassword(data.password);
         await db.transaction(async tx => {
-          const current = await tx.get('SELECT password FROM users WHERE id=?', user.id);
-          requireValue(typeof data.current === 'string' && data.current.length <= 128 && checkPassword(data.current, current.password),
+          const current = await tx.get('SELECT password FROM users WHERE id=? AND archived_day IS NULL', user.id);
+          requireValue(current && typeof data.current === 'string' && data.current.length <= 128 && checkPassword(data.current, current.password),
             'Password sekarang tidak cocok.', 403);
           await tx.run('UPDATE users SET password=? WHERE id=?', passwordHash(data.password), user.id);
           await tx.run('DELETE FROM sessions WHERE user_id=? AND token<>?', user.id, oldToken);
@@ -312,6 +313,7 @@ export async function createApp(options = {}) {
       if (path === '/api/push') {
         requireValue(!demo && validSubscription(data), 'Langganan push dari browser ini tidak dapat digunakan.');
         await db.transaction(async tx => {
+          requireValue(await tx.get('SELECT id FROM users WHERE id=? AND archived_day IS NULL', user.id), 'Silakan masuk kembali.', 401);
           await tx.run(`
             INSERT INTO subscriptions(user_id,endpoint,subscription) VALUES(?,?,?)
             ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,subscription=excluded.subscription
@@ -363,12 +365,14 @@ export async function createApp(options = {}) {
         requireValue(id, 'Username sudah dipakai.', 409);
         return json(res, { id }, 201);
       }
+      const archive = path.match(/^\/api\/employees\/(\d+)\/archive$/);
+      if (archive) return json(res, await archiveEmployee(db, user, Number(archive[1])));
       const reset = path.match(/^\/api\/employees\/(\d+)\/password$/);
       if (reset) {
         const id = Number(reset[1]);
         validatePassword(data.password);
         await db.transaction(async tx => {
-          requireValue(await findUserEmployee(tx, id), 'Karyawan tidak ditemukan.', 404);
+          requireValue(await findActiveEmployee(tx, id), 'Karyawan aktif tidak ditemukan.', 404);
           await tx.run('UPDATE users SET password=? WHERE id=?', passwordHash(data.password), id);
           await tx.run('DELETE FROM sessions WHERE user_id=?', id);
           await audit(tx, user, 'reset_password', 'user', id, {});

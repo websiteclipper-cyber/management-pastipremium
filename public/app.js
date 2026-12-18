@@ -93,7 +93,8 @@ async function startSession(user, resetHash = true) {
 
 function loginScreen() {
   const setup = session.needsSetup;
-  const field = (label, name, type = 'text', auto = '', props = '') => `<label>${label}<input name="${name}" type="${type}" ${auto ? 'autocomplete="' + auto + '"' : ''} ${props} required></label>`;
+  const field = (label, name, type = 'text', auto = '', props = '') =>
+    input(label, name, type, '', `${auto ? 'autocomplete="' + auto + '"' : ''} ${props} required`);
   return `<main class="auth">
     <section class="auth-main">
       <div class="brand auth-brand">${brand(session.name)}</div>
@@ -202,7 +203,12 @@ function modal(title, description, form, fields, label, { meta = '', warning = f
 }
 
 const area = (label, name, props = '') => `<label>${label}<textarea name="${name}" rows="3" maxlength="300" ${props}></textarea></label>`;
-const input = (label, name, type, value = '', props = '') => `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}" ${props}></label>`;
+function input(label, name, type, value = '', props = '') {
+  const field = `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}" ${props}></label>`;
+  if (type !== 'password') return field;
+  return `<div class="password-field">${field}<button type="button" class="icon-button password-toggle"
+    data-act="toggle-password" aria-label="Lihat ${label.toLowerCase()}" title="Lihat ${label.toLowerCase()}">${icon('eye')}</button></div>`;
+}
 
 const newPasswordFields = () =>
   input('Password baru','password','password','','required minlength="10" maxlength="128" autocomplete="new-password"')
@@ -442,6 +448,21 @@ const actions = {
     input('Nama lengkap','name','text','','required maxlength="80"')
     + input('Username','username','text','','required minlength="3" maxlength="40" autocapitalize="none"')
     + input('Password awal','password','password','','required minlength="10" maxlength="128" autocomplete="new-password"'),'Buat akun'),
+  'archive-employee': el => {
+    const employee = person(Number(el.dataset.id));
+    if (!employee) return;
+    modal('Hapus karyawan',`${escape(employee.name)} (@${escape(employee.username)}) akan kehilangan akses. Sesi absensi yang masih berjalan akan ditandai belum check-out. Riwayat absensi, konten, dan insentif tetap tersedia.`,
+      'archive-employee','','Hapus karyawan',{meta:'data-id="' + employee.id + '"',warning:true});
+  },
+  'toggle-password': el => {
+    const field = el.parentElement.querySelector('input');
+    const reveal = field.type === 'password';
+    field.type = reveal ? 'text' : 'password';
+    const label = el.getAttribute('aria-label').replace(/^(Lihat|Sembunyikan)/, reveal ? 'Sembunyikan' : 'Lihat');
+    el.setAttribute('aria-label',label);
+    el.title = label;
+    el.innerHTML = icon(reveal ? 'eye-slash' : 'eye');
+  },
   reset: el => modal('Reset password','Buat password baru untuk ' + escape(person(Number(el.dataset.id)).name) + '. Sesi lamanya akan berakhir.','reset',
     input('Password baru','password','password','','required minlength="10" maxlength="128" autocomplete="new-password"'),
     'Simpan password',{meta:'data-id="' + el.dataset.id + '"'}),
@@ -458,7 +479,8 @@ const actions = {
     const id = Number(el.dataset.id);
     const videos = data.bonusVideos.filter(v => v.user_id === id && !v.payment_id);
     const amount = videos.reduce((sum,v) => sum + v.amount, 0);
-    modal('Catat pembayaran',escape(person(id).name) + ' · ' + videos.length + ' video · ' + rupiah(amount) + '. Gunakan setelah pembayaran dilakukan.','payment',
+    if (!videos.length) return;
+    modal('Catat pembayaran',escape(videos[0].name) + ' · ' + videos.length + ' video · ' + rupiah(amount) + '. Gunakan setelah pembayaran dilakukan.','payment',
       area('Catatan pembayaran (opsional)','note'),'Tandai sudah dibayar',{meta:'data-id="' + id + '"'});
   },
   'export-attendance': () => exportCsv('attendance'),
@@ -494,6 +516,7 @@ const forms = {
   blocker: fields => call('/blockers',Object.fromEntries(fields),'Kendala dilaporkan.'),
   resolve: (fields, el) => call('/blockers/' + el.dataset.id + '/resolve',Object.fromEntries(fields),'Kendala ditangani.'),
   employee: fields => call('/employees',Object.fromEntries(fields),'Akun karyawan dibuat.'),
+  'archive-employee': (_, el) => call('/employees/' + el.dataset.id + '/archive',{},'Akun karyawan dihapus dari tim.'),
   reset: (fields, el) => call('/employees/' + el.dataset.id + '/password',Object.fromEntries(fields),'Password karyawan diperbarui.'),
   password: fields => call('/password',Object.fromEntries(fields),'Password diperbarui.'),
   'recover-password': async fields => {

@@ -31,7 +31,7 @@ export function scheduleReminders(db, now = Date.now()) {
     }
     if (isWorkday(day, settings) && settings.cutoff && now >= timestamp(day, settings.cutoff)) {
       const missing = await tx.all(`
-        SELECT u.id FROM users u WHERE u.role='employee' AND u.joined_day<=?
+        SELECT u.id FROM users u WHERE u.role='employee' AND u.archived_day IS NULL AND u.joined_day<=?
           AND NOT EXISTS (SELECT 1 FROM shifts s WHERE s.day=? AND s.user_id=u.id)
           AND NOT EXISTS (SELECT 1 FROM daily_requests r
             WHERE r.day=? AND r.user_id=u.id AND r.kind='leave' AND r.status='approved')

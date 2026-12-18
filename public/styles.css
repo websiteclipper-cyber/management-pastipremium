@@ -94,6 +94,9 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--primary); 
 .button.secondary:hover, .date-picker:hover, .quiet-button:hover { background: #eef5ef; }
 .quiet-button { color: var(--primary); background: transparent; }
 .button.danger { background: #a3332c; color: #fff; }
+.employee-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.button.remove-button { color: #a3332c; background: transparent; }
+.button.remove-button:hover { background: #fff0ef; }
 .date-picker { padding-block: 5px; }
 .date-picker input { border: 0; padding: 4px 0; background: transparent; color: #405448; font-weight: 750; width: 118px; min-height: 25px; font-size: 12px; }
 .text-link { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; font-size: 12px; font-weight: 800; color: #1b6b51; border: 0; padding: 0; background: transparent; }
@@ -229,6 +232,12 @@ tbody tr:hover { background: #fbfcfb; }
 label, fieldset { font-weight: 750; color: #43554a; font-size: 12px; }
 input:not([type=checkbox]), textarea, select { width: 100%; border: 1px solid #dce5dd; border-radius: 8px; background: white; color: var(--ink); padding: 8px 10px; min-height: 37px; }
 label > input:not([type=checkbox]), label > textarea, label > select { display: block; margin-top: 5px; }
+.password-field { position: relative; }
+.password-field label { display: block; }
+.password-field input:not([type=checkbox]) { padding-inline-end: 45px; }
+.password-field .password-toggle { position: absolute; bottom: 2px; inset-inline-end: 3px; width: 34px; height: 33px; border: 0; background: transparent; }
+.password-field .password-toggle:hover { background: #eef5ef; }
+.password-field input::-ms-reveal { display: none; }
 .date-picker > input { margin: 0; border: 0; padding: 4px 0; min-height: auto; width: 118px; }
 textarea { resize: vertical; min-height: 65px; line-height: 1.5; }
 textarea::placeholder, input::placeholder { color: #6e7c72; }

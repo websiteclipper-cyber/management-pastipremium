@@ -67,9 +67,10 @@ export function recapNotes(shift, plan) {
 }
 
 export function attendanceEntries(s, owner, user) {
-  if (owner) return s.team.filter(u => u.joined_day <= s.day).map(u => ({
-    user: u, day: s.day, shift: s.attendance.find(a => a.user_id === u.id),
-  }));
+  if (owner) return [...s.team, ...(s.formerTeam ?? [])].filter(u => u.joined_day <= s.day)
+    .sort((a,b) => a.name.localeCompare(b.name,'id')).map(u => ({
+      user: u, day: s.day, shift: s.attendance.find(a => a.user_id === u.id),
+    }));
   const byDay = new Map(s.history.map(shift => [shift.day, shift]));
   for (const request of s.dailyRequests) {
     if (request.status === 'approved' && request.day >= s.from && request.day <= s.to && !byDay.has(request.day)) {
@@ -352,7 +353,10 @@ export function incentiveView(s, owner) {
 
 export function employeesView(s) {
   const rows = s.team.map(u => `<tr><td><div class="person">${avatar(u.name,u.id)}<span><strong>${escape(u.name)}</strong><small>@${escape(u.username)}</small></span></div></td>
-    <td>${dateLabel(u.joined_day)}</td><td>${button('Reset password','key','reset','secondary','data-id="' + u.id + '"')}</td></tr>`).join('');
+    <td>${dateLabel(u.joined_day)}</td><td><div class="employee-actions">
+      ${button('Reset password','key','reset','secondary','data-id="' + u.id + '"')}
+      ${button('Hapus','trash','archive-employee','remove-button','data-id="' + u.id + '" aria-label="Hapus ' + escape(u.name) + '"')}
+    </div></td></tr>`).join('');
   return pageHead('Karyawan','Kelola akun untuk anggota tim produksi.',button('Tambah karyawan','plus','employee','primary'))
     + `<section class="panel"><div class="panel-head"><div><h2>Anggota tim</h2><p>${s.team.length} akun karyawan</p></div></div>
       ${table(['Nama','Ditambahkan',''],rows,empty('users','Belum ada karyawan','Tambah akun, lalu bagikan username dan password kepada pemiliknya.'))}</section>`;

@@ -15,7 +15,28 @@ export function requireValue(ok, message, status = 400) {
 export const clean = (value, max = 300) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 export const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
 export const findUserEmployee = (db, id) => db.get("SELECT id,name,username FROM users WHERE id=? AND role='employee'", id);
+export const findActiveEmployee = (db, id) => db.get(
+  "SELECT id,name,username,joined_day FROM users WHERE id=? AND role='employee' AND archived_day IS NULL", id);
+
+async function requireActiveEmployee(db, id) {
+  requireValue(await findActiveEmployee(db, id), 'Akun karyawan sudah tidak aktif.', 403);
+}
+
 export const currentShift = (db, userId) => db.get('SELECT * FROM shifts WHERE user_id=? AND end_at IS NULL AND detached_at IS NULL', userId);
+
+export async function archiveEmployee(db, owner, id, now = Date.now()) {
+  requireValue(owner.role === 'owner', 'Akses ini hanya tersedia untuk owner.', 403);
+  requireValue(integer(id, 1, 2147483647), 'Karyawan tidak ditemukan.', 404);
+  return db.transaction(async tx => {
+    requireValue(await findActiveEmployee(tx, id), 'Karyawan aktif tidak ditemukan.', 404);
+    await tx.run('UPDATE users SET archived_day=? WHERE id=?', workday(now), id);
+    await tx.run('DELETE FROM sessions WHERE user_id=?', id);
+    await tx.run('DELETE FROM subscriptions WHERE user_id=?', id);
+    await tx.run('UPDATE shifts SET detached_at=? WHERE user_id=? AND end_at IS NULL AND detached_at IS NULL', now, id);
+    await audit(tx, owner, 'archive_employee', 'user', id, {});
+    return { ok: true };
+  });
+}
 
 const shiftSelect = `
   SELECT s.*, u.name, u.username,
@@ -56,7 +77,14 @@ async function readState(db, user, params, now) {
   requireValue(validDay(day) && validDay(from) && validDay(to) && from <= to, 'Periode tanggal tidak valid.');
   const settings = await getSetting(db, 'business');
   const owner = user.role === 'owner';
-  const team = owner ? await db.all("SELECT id,name,username,joined_day FROM users WHERE role='employee' ORDER BY name") : [];
+  const team = owner ? await db.all("SELECT id,name,username,joined_day FROM users WHERE role='employee' AND archived_day IS NULL ORDER BY name") : [];
+  const formerTeam = owner ? await db.all(`
+    SELECT u.id,u.name,u.username,u.joined_day FROM users u
+    WHERE u.role='employee' AND u.archived_day IS NOT NULL AND u.joined_day<=?
+      AND (u.archived_day>? OR EXISTS (SELECT 1 FROM shifts s WHERE s.user_id=u.id AND s.day=?)
+        OR EXISTS (SELECT 1 FROM daily_requests r WHERE r.user_id=u.id AND r.day=? AND r.status='approved'))
+    ORDER BY u.name
+  `, day, day, day, day) : [];
   const attendance = owner
     ? await db.all(shiftSelect + ' WHERE s.day=? ORDER BY u.name', day)
     : await db.all(shiftSelect + ' WHERE s.user_id=? AND (s.day=? OR s.day=?) ORDER BY s.day DESC', user.id, day, today);
@@ -96,13 +124,14 @@ async function readState(db, user, params, now) {
   ` + (owner ? '' : ' AND r.user_id=?') + ' ORDER BY COALESCE(r.reviewed_at, r.created_at) DESC, r.id DESC',
   ...[from, to, day, today, active?.day ?? today, now - 30 * dayLength], ...(owner ? [] : [user.id]));
   const notifications = await db.all('SELECT id,title,body,route,created_at,read_at FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 40', user.id);
-  return { today, day, from, to, now, settings, team, attendance, active, history, videos, totals, bonusVideos, payments, blockers, corrections,
+  return { today, day, from, to, now, settings, team, formerTeam, attendance, active, history, videos, totals, bonusVideos, payments, blockers, corrections,
     dailyRequests, notifications, expectedDay: isWorkday(day, settings), yesterday: workday(now - dayLength),
   };
 }
 
 export async function attendanceAction(db, user, data, now = Date.now()) {
   return db.transaction(async tx => {
+    await requireActiveEmployee(tx, user.id);
     const shift = await currentShift(tx, user.id);
     const action = data.action;
     if (action === 'in') {
@@ -150,6 +179,7 @@ export async function submitLinks(db, user, data, now = Date.now()) {
   const lines = data.links.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   requireValue(lines.length > 0 && lines.length <= 100, 'Kirim antara 1 dan 100 link sekali setor.');
   return db.transaction(async tx => {
+    await requireActiveEmployee(tx, user.id);
     const active = await currentShift(tx, user.id);
     const shift = data.shiftId
       ? await tx.get('SELECT * FROM shifts WHERE id=? AND user_id=?', data.shiftId, user.id)
@@ -178,6 +208,7 @@ export async function resubmit(db, user, id, data, now = Date.now()) {
   const link = videoLink(data.url);
   requireValue(link, 'Format alamat video tidak valid.');
   return db.transaction(async tx => {
+    await requireActiveEmployee(tx, user.id);
     const video = await tx.get(videoSelect + ' WHERE v.id=? AND s.user_id=?', id, user.id);
     requireValue(video?.status === 'revision', 'Video ini tidak dapat dikirim ulang.', 409);
     requireValue(!await tx.get("SELECT id FROM videos WHERE video_key=? AND id<>? AND status<>'rejected'", link.key, id),
@@ -235,6 +266,7 @@ export async function addBlocker(db, user, data, now = Date.now()) {
   requireValue(['Bahan konten belum tersedia','Akun atau akses bermasalah','Unggahan gagal','Kendala lain'].includes(kind) && note,
     'Pilih kendala dan tuliskan keterangannya.');
   return db.transaction(async tx => {
+    await requireActiveEmployee(tx, user.id);
     const shift = await currentShift(tx, user.id) ?? await tx.get('SELECT * FROM shifts WHERE user_id=? AND day=?', user.id, workday(now));
     requireValue(shift, 'Check-in dulu sebelum melaporkan kendala.');
     const id = await tx.insert('INSERT INTO blockers(shift_id,kind,note,created_at) VALUES(?,?,?,?)', shift.id, kind, note, now);
@@ -268,6 +300,7 @@ export async function requestCorrection(db, user, data, now = Date.now()) {
     && start < end && end <= now && integer(breaks, 0, Math.floor((end - start) / minute)) && reason,
     'Periksa jam masuk, jam pulang, durasi istirahat, dan alasan.');
   return db.transaction(async tx => {
+    await requireActiveEmployee(tx, user.id);
     const day = workday(start);
     let shift = data.shiftId
       ? await tx.get('SELECT * FROM shifts WHERE id=? AND user_id=?', data.shiftId, user.id)
@@ -333,10 +366,8 @@ export async function addDailyRequest(db, user, data, now = Date.now()) {
   const target = kind === 'target' ? data.target : null;
   requireValue(kind !== 'target' || integer(target, 0, 300), 'Target harus bilangan bulat antara 0 dan 300 video.');
   return db.transaction(async tx => {
-    const employee = direct
-      ? await tx.get("SELECT id,joined_day FROM users WHERE id=? AND role='employee'", data.userId)
-      : user;
-    requireValue(employee, 'Karyawan tidak ditemukan.', 404);
+    const employee = await findActiveEmployee(tx, direct ? data.userId : user.id);
+    requireValue(employee, 'Karyawan aktif tidak ditemukan.', 404);
     requireValue(day >= employee.joined_day, 'Tanggal mendahului tanggal bergabung karyawan.');
     const duplicate = await tx.get(`SELECT id FROM daily_requests WHERE user_id=? AND day=? AND kind=?
       AND (status='pending' OR (kind <> 'target' AND status='approved'))`, employee.id, day, kind);

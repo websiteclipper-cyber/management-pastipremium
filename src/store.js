@@ -16,7 +16,7 @@ export function openStore(path) {
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
       password TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('owner','employee')),
-      joined_day TEXT NOT NULL
+      joined_day TEXT NOT NULL, archived_day TEXT
     );
     CREATE TABLE IF NOT EXISTS sessions (
       token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
@@ -90,6 +90,9 @@ export function openStore(path) {
       entity TEXT NOT NULL, entity_id INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL
     );
   `);
+  if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'archived_day')) {
+    db.exec('ALTER TABLE users ADD COLUMN archived_day TEXT');
+  }
   if (!db.prepare('PRAGMA table_info(shifts)').all().some(column => column.name === 'provisional')) {
     db.exec('ALTER TABLE shifts ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0');
   }

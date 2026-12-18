@@ -273,6 +273,65 @@ for (const [name, open] of backends) {
     assert.equal((await post('/login',{username:'owner',password:'NewTesting654321'})).status,200);
   });
 
+  test(`removes employee access while retaining attendance, content, and unpaid incentives (${name})`, async t => {
+    const db = await open();
+    const {server} = await createApp({db,runJobs:false});
+    t.after(async () => {
+      await new Promise(resolve => server.close(resolve));
+      await db.close();
+    });
+    await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+    const base = 'http://127.0.0.1:' + server.address().port;
+    const post = (path, body, cookie) => fetch(base + '/api' + path, {
+      method:'POST',headers:{'Content-Type':'application/json',Origin:base,...(cookie ? {Cookie:cookie} : {})},
+      body:JSON.stringify(body),
+    });
+    const cookieOf = response => response.headers.get('set-cookie').split(';')[0];
+    const password = 'Testing123456';
+    const ownerCookie = cookieOf(await post('/setup',{name:'Owner Uji',username:'owner',password,business:'Tim Uji'}));
+    const created = await post('/employees',{name:'Nadia Uji',username:'nadia',password},ownerCookie);
+    assert.equal(created.status,201);
+    const {id: userId} = await created.json();
+    const login = () => post('/login',{username:'nadia',password});
+    const employeeCookie = cookieOf(await login());
+    const archive = '/employees/' + userId + '/archive';
+    assert.equal((await post(archive,{},employeeCookie)).status,403);
+    const ownerAccount = await db.get("SELECT id FROM users WHERE role='owner'");
+    assert.equal((await post('/employees/' + ownerAccount.id + '/archive',{},ownerCookie)).status,404);
+
+    const workDate = workday();
+    const settings = await getSetting(db,'business');
+    await setSetting(db,'business',{...settings,target:1});
+    const {id: shiftId} = await (await post('/attendance',{action:'in'},employeeCookie)).json();
+    const links = 'https://www.tiktok.com/@akun/video/123450\nhttps://www.tiktok.com/@akun/video/123451';
+    assert.equal((await (await post('/videos',{shiftId,links},employeeCookie)).json()).inserted,2);
+    const ids = (await db.all('SELECT id FROM videos ORDER BY id')).map(v => v.id);
+    assert.equal((await post('/videos/review',{ids,status:'approved'},ownerCookie)).status,200);
+
+    assert.equal((await post(archive,{},ownerCookie)).status,200);
+    assert.equal((await post(archive,{},ownerCookie)).status,404);
+    assert.equal((await login()).status,401);
+    assert.equal((await post('/attendance',{action:'in'},employeeCookie)).status,401);
+    assert.equal((await post('/employees/' + userId + '/password',{password},ownerCookie)).status,404);
+    assert.equal(await db.get('SELECT 1 FROM sessions WHERE user_id=?',userId),undefined);
+    assert.equal((await db.get("SELECT action FROM audit WHERE action='archive_employee' AND entity_id=?",userId)).action,'archive_employee');
+
+    const response = await fetch(base + '/api/state?' + new URLSearchParams({day:workDate,from:workDate,to:workDate}),
+      {headers:{Cookie:ownerCookie}});
+    const state = await response.json();
+    assert.deepEqual(state.team,[]);
+    const [retained] = attendanceEntries(state,true);
+    assert.equal(retained.user.id,userId);
+    assert.equal(retained.shift.end_at,null);
+    assert.ok(retained.shift.detached_at);
+    assert.equal(state.videos.length,2);
+    const [bonus] = state.bonusVideos;
+    assert.equal(bonus.amount,settings.rate);
+    const payment = await post('/payments',{userId,from:workDate,to:workDate,videoIds:[bonus.id]},ownerCookie);
+    assert.equal(payment.status,200);
+    assert.equal((await payment.json()).amount,settings.rate);
+  });
+
   test(`recovers the owner by verified email with expiring, one-time links (${name})`, async t => {
     const db = await open();
     const messages = [];
