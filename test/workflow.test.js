@@ -245,6 +245,30 @@ for (const [name, open] of backends) {
     assert.equal((await post(decision,{status:'approved',response:'Disetujui'},ownerCookie)).status,200);
     const nadiaState = await fetch(base + '/api/state',{headers:{Cookie:nadia}});
     assert.equal((await nadiaState.json()).dailyRequests[0].status,'approved');
+
+    const issue = (cookie, current = 'Testing123456') => post('/recovery-code',{current},cookie);
+    const recover = (code, username = 'owner', origin = base) =>
+      post('/recover-password',{username,code,password:'NewTesting654321'},null,origin);
+    assert.equal((await issue(nadia)).status,403);
+    assert.equal((await issue(ownerCookie,'wrong')).status,403);
+    const first = await issue(ownerCookie);
+    assert.equal(first.status,200);
+    const {code: stale} = await first.json();
+    const {code} = await (await issue(ownerCookie)).json();
+    assert.equal((await recover(stale)).status,403);
+    assert.equal((await recover(code,'nadia')).status,403);
+    assert.equal((await recover(code,'owner','https://wrong.example')).status,403);
+    const recovery = await getSetting(db,'owner_password_recovery');
+    assert.notEqual(recovery.digest,code);
+    await setSetting(db,'owner_password_recovery',{...recovery,expires:Date.now()-1});
+    assert.equal((await recover(code)).status,403);
+    await setSetting(db,'owner_password_recovery',recovery);
+    const responses = await Promise.all([recover(code),recover(code)]);
+    assert.deepEqual(responses.map(r => r.status).sort(),[200,403]);
+    assert.equal(responses.find(r => r.ok).headers.get('set-cookie'),null);
+    assert.equal((await fetch(base + '/api/state',{headers:{Cookie:ownerCookie}})).status,401);
+    assert.equal((await post('/login',{username:'owner',password:'Testing123456'})).status,401);
+    assert.equal((await post('/login',{username:'owner',password:'NewTesting654321'})).status,200);
   });
 }
 

@@ -277,6 +277,7 @@ dialog::backdrop { background: #17352866; }
 .auth-form > p { color: var(--muted); margin: 8px 0 23px; line-height: 1.5; }
 .auth-form input { min-height: 42px; }
 .auth-submit { margin-top: 4px; min-height: 43px; }
+.recovery-link { margin-top: 12px; }
 .auth-main footer { color: var(--muted); font-size: 11px; display: flex; align-items: center; gap: 6px; }
 .auth-main footer i { font-size: 14px; }
 .demo-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 18px; }

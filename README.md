@@ -46,6 +46,31 @@ Buka [setup owner](http://127.0.0.1:4318/) pada komputer server. Buat akun owner
 
 Produksi memakai Vercel Cron setiap menit untuk mengecek pengingat. Jadwal ini memerlukan paket Vercel yang mendukung interval tersebut. [Batas Vercel Cron](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
 
+### Pemulihan password owner
+
+Owner yang masih bisa masuk dapat membuat kode dari menu **Akun saya → Buat kode pemulihan** dengan mengisi password saat ini. Kode berlaku 30 hari, bisa dipakai sekali, dan diganti saat owner membuat kode baru atau mengganti password. Gunakan menu **Lupa password?** di halaman login untuk mengisi kode dan menentukan password baru. Reset mengakhiri sesi owner yang lama. Karyawan meminta reset dari menu **Karyawan** milik owner.
+
+Jika owner terkunci tanpa kode cadangan, administrator yang sudah mempunyai akses SQL ke proyek Supabase dapat membuat kode darurat 30 menit dari SQL Editor. Salin hasilnya langsung ke formulir pemulihan. Jangan simpan kode di repo atau membagikannya.
+
+```sql
+WITH recovery AS MATERIALIZED (
+  SELECT id, replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '') AS code
+  FROM ruang_kerja.users
+  WHERE role = 'owner'
+), saved AS (
+  INSERT INTO ruang_kerja.settings (key, value)
+  SELECT 'owner_password_recovery', json_build_object(
+    'userId', id,
+    'digest', encode(sha256(convert_to(code, 'UTF8')), 'hex'),
+    'expires', (extract(epoch FROM clock_timestamp()) * 1000)::bigint + 1800000
+  )::text
+  FROM recovery
+  ON CONFLICT (key) DO UPDATE SET value = excluded.value
+  RETURNING key
+)
+SELECT recovery.code AS kode_pemulihan FROM recovery CROSS JOIN saved;
+```
+
 Koneksi ke host database Supabase memverifikasi sertifikat dan nama host menggunakan [Supabase Root 2021 CA](https://supabase.com/docs/guides/platform/ssl-enforcement). Sertifikat publiknya disertakan bersama aplikasi.
 
 Mode lokal dan demo masih memakai SQLite secara default. Database produksi dimulai dari skema kosong. Jika kamu sudah mengisi data kerja sungguhan di SQLite, data itu perlu diekspor dan dipindahkan sebelum memakai versi online.

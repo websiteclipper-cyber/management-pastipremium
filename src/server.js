@@ -21,6 +21,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const publicUser = ({ id, name, username, role }) => ({ id, name, username, role });
 const compare = (first, second) => timingSafeEqual(Buffer.from(hash(first)), Buffer.from(hash(second)));
 const usernamePattern = /^[a-z0-9][a-z0-9._-]{2,39}$/;
+const ownerRecoveryKey = 'owner_password_recovery';
 
 function baseHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -159,6 +160,8 @@ export async function createApp(options = {}) {
         ? await db.get('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?', oldToken, Date.now())
         : null;
       const secure = Boolean(req.socket?.encrypted || trusted?.startsWith('https://'));
+      const peer = req.socket?.remoteAddress || 'local';
+      const clientIp = hosted ? String(req.headers['x-vercel-forwarded-for'] || peer).split(',')[0].trim() : peer;
       if (method === 'POST') {
         const ownOrigin = trusted || (secure ? 'https://' : 'http://') + host;
         requireValue(req.headers['sec-fetch-site'] !== 'cross-site' && (!req.headers.origin || req.headers.origin === ownOrigin),
@@ -171,12 +174,30 @@ export async function createApp(options = {}) {
           pushKey: demo ? null : (await getSetting(tx, 'vapid')).publicKey,
         })));
       }
-      if (method === 'POST' && ['/api/login', '/api/setup', '/api/demo'].includes(path)) {
-        const peer = req.socket?.remoteAddress || 'local';
-        const clientIp = hosted ? String(req.headers['x-vercel-forwarded-for'] || peer).split(',')[0].trim() : peer;
-        const key = hash(clientIp);
+      if (method === 'POST' && ['/api/login', '/api/setup', '/api/demo', '/api/recover-password'].includes(path)) {
+        const key = hash(path === '/api/recover-password' ? 'recovery:' + clientIp : clientIp);
         await limit(key);
         const data = await body(req);
+        if (path === '/api/recover-password') {
+          requireValue(!demo, 'Pemulihan tidak tersedia dalam mode demo.', 404);
+          validatePassword(data.password);
+          const code = typeof data.code === 'string' ? data.code.trim().toLowerCase() : '';
+          const username = clean(data.username, 40).toLowerCase();
+          requireValue(/^[a-f0-9]{64}$/.test(code), 'Username atau kode pemulihan tidak valid.', 403);
+          await db.transaction(async tx => {
+            const account = await tx.get("SELECT id,username FROM users WHERE role='owner'");
+            const saved = await tx.get('SELECT value FROM settings WHERE key=?', ownerRecoveryKey);
+            const recovery = saved && JSON.parse(saved.value);
+            requireValue(account && recovery?.userId === account.id && recovery.expires > Date.now()
+              && account.username === username && compare(hash(code), recovery.digest),
+            'Username atau kode pemulihan tidak valid.', 403);
+            await tx.run('UPDATE users SET password=? WHERE id=?', passwordHash(data.password), account.id);
+            await tx.run('DELETE FROM sessions WHERE user_id=?', account.id);
+            await tx.run('DELETE FROM settings WHERE key=?', ownerRecoveryKey);
+            await audit(tx, account, 'recover_password', 'user', account.id, {});
+          });
+          return json(res, { ok: true });
+        }
         if (path === '/api/demo') {
           requireValue(demo, 'Mode demo tidak aktif.', 404);
           requireValue(data.role === 'employee' || data.role === 'owner', 'Pilih peran demo.');
@@ -233,8 +254,27 @@ export async function createApp(options = {}) {
             'Password sekarang tidak cocok.', 403);
           await tx.run('UPDATE users SET password=? WHERE id=?', passwordHash(data.password), user.id);
           await tx.run('DELETE FROM sessions WHERE user_id=? AND token<>?', user.id, oldToken);
+          if (user.role === 'owner') await tx.run('DELETE FROM settings WHERE key=?', ownerRecoveryKey);
         });
         return json(res, { ok: true });
+      }
+      if (path === '/api/recovery-code') {
+        requireValue(!demo && user.role === 'owner', 'Akses ditolak.', 403);
+        const key = hash('issue-recovery:' + clientIp);
+        await limit(key);
+        const code = randomBytes(32).toString('hex');
+        await db.transaction(async tx => {
+          const account = await tx.get(`SELECT u.password FROM users u JOIN sessions s ON s.user_id=u.id
+            WHERE u.id=? AND s.token=? AND s.expires>?`, user.id, oldToken, Date.now());
+          requireValue(account && typeof data.current === 'string' && data.current.length <= 128
+            && checkPassword(data.current, account.password), 'Password sekarang tidak cocok.', 403);
+          await tx.run(`INSERT INTO settings(key,value) VALUES(?,?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value`, ownerRecoveryKey,
+          JSON.stringify({ userId: user.id, digest: hash(code), expires: Date.now() + 30 * dayLength }));
+          await audit(tx, user, 'issue_recovery_code', 'user', user.id, {});
+          await tx.run('DELETE FROM login_attempts WHERE key=?', key);
+        });
+        return json(res, { code });
       }
       if (path === '/api/notifications/read') {
         await db.run('UPDATE notifications SET read_at=? WHERE user_id=? AND read_at IS NULL', Date.now(), user.id);

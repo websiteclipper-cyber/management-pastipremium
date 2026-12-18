@@ -107,6 +107,7 @@ function loginScreen() {
           <button class="button primary auth-submit" type="submit">${setup ? 'Buat akun dan masuk' : 'Masuk'} ${icon('arrow-right')}</button>
           <p role="alert" class="form-error" hidden></p>
         </form>
+        ${!setup && !session.demo ? `<button class="text-link recovery-link" type="button" data-act="recover-password">Lupa password?</button>` : ''}
         ${session.demo ? `<div class="demo-choices"><span>Coba dengan data demo</span>
           ${button('Sebagai owner','squares-four','demo-owner','secondary')}
           ${button('Sebagai karyawan','identification-card','demo-employee','secondary')}</div>` : ''}
@@ -204,6 +205,7 @@ function openProfile() {
   dialog.innerHTML = `<div class="modal-head"><div><h2 id="modal-title">Akun saya</h2><p>@${escape(session.user.username)}</p></div>
     <button type="button" class="icon-button" aria-label="Tutup" data-act="close">${icon('x')}</button></div>
     <div class="modal-form profile-actions">${button('Ganti password','key','password','secondary')}
+    ${owner() && !session.demo ? button('Buat kode pemulihan','key','recovery-code','secondary') : ''}
     ${button('Pengaturan notifikasi','bell','notifications','secondary')}${button('Keluar','sign-out','logout','secondary')}</div>`;
   dialog.setAttribute('aria-labelledby','modal-title');
   if (!dialog.open) dialog.showModal();
@@ -311,6 +313,14 @@ const actions = {
   password: () => modal('Ganti password','Gunakan minimal 10 karakter.','password',
     input('Password sekarang','current','password','','required autocomplete="current-password"')
     + input('Password baru','password','password','','required minlength="10" autocomplete="new-password"'),'Simpan password'),
+  'recover-password': () => modal('Reset password','Owner dapat memakai kode pemulihan. Karyawan yang lupa password dapat menghubungi owner.','recover-password',
+    input('Username owner','username','text','','required autocomplete="username" autocapitalize="none" maxlength="40"')
+    + input('Kode pemulihan','code','password','','required autocomplete="off" maxlength="64"')
+    + input('Password baru','password','password','','required minlength="10" maxlength="128" autocomplete="new-password"')
+    + input('Ulangi password baru','confirm','password','','required minlength="10" maxlength="128" autocomplete="new-password"'),
+    'Reset password owner'),
+  'recovery-code': () => modal('Buat kode pemulihan','Simpan kode untuk berjaga-jaga jika lupa password. Kode berlaku 30 hari dan menggantikan kode sebelumnya.','recovery-code',
+    input('Password sekarang','current','password','','required autocomplete="current-password" maxlength="128"'),'Buat kode'),
   'check-in': async () => { await call('/attendance',{action:'in'},'Check-in berhasil.'); },
   pause: () => call('/attendance',{action:'pause'},'Istirahat dimulai.'),
   resume: () => call('/attendance',{action:'resume'},'Waktu kerja dilanjutkan.'),
@@ -434,6 +444,25 @@ const forms = {
   employee: fields => call('/employees',Object.fromEntries(fields),'Akun karyawan dibuat.'),
   reset: (fields, el) => call('/employees/' + el.dataset.id + '/password',Object.fromEntries(fields),'Password karyawan diperbarui.'),
   password: fields => call('/password',Object.fromEntries(fields),'Password diperbarui.'),
+  'recover-password': async fields => {
+    const { username, code, password, confirm } = Object.fromEntries(fields);
+    if (password !== confirm) throw new Error('Ulangi password baru dengan benar.');
+    await api('/recover-password',{ username, code, password });
+    dialog.close();
+    shell.querySelector('[name="username"]').value = username.trim();
+    shell.querySelector('[name="password"]').focus();
+    say('Password berhasil direset. Silakan masuk dengan password baru.');
+  },
+  'recovery-code': async fields => {
+    const { code } = await api('/recovery-code',Object.fromEntries(fields));
+    dialog.innerHTML = `<div class="modal-head"><div><h2 id="modal-title">Kode pemulihan owner</h2>
+      <p>Simpan sekarang di tempat aman. Kode hanya ditampilkan sekali.</p></div></div>
+      <div class="modal-form stack">${input('Kode pemulihan','recovery-result','text',code,'readonly autocomplete="off" spellcheck="false"')}
+      <div class="modal-actions">${button('Selesai','','close','primary')}</div></div>`;
+    const field = dialog.querySelector('[name="recovery-result"]');
+    field.focus();
+    field.select();
+  },
   review: async (fields, el) => {
     await api('/videos/review',{ids:el.dataset.ids.split(',').map(Number),...Object.fromEntries(fields)});
     selection.clear();
