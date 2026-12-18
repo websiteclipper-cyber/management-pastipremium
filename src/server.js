@@ -11,6 +11,7 @@ import { scheduleReminders, validSubscription, deliverPush } from './reminders.j
 import {
   RequestError, requireValue, clean, integer, appState, attendanceAction, submitLinks, resubmit,
   reviewVideos, addBlocker, resolveBlocker, requestCorrection, decideCorrection, recordPayment, findUserEmployee,
+  addDailyRequest, decideDailyRequest,
 } from './operations.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -257,6 +258,7 @@ export async function createApp(options = {}) {
         await db.run('DELETE FROM subscriptions WHERE user_id=? AND endpoint=?', user.id, clean(data.endpoint, 1500));
         return json(res, { ok: true });
       }
+      if (path === '/api/daily-requests') return json(res, await addDailyRequest(db, user, data));
       if (user.role === 'employee') {
         if (path === '/api/attendance') return json(res, await attendanceAction(db, user, data));
         if (path === '/api/videos') return json(res, await submitLinks(db, user, data));
@@ -272,6 +274,8 @@ export async function createApp(options = {}) {
       if (blocker) return json(res, await resolveBlocker(db, user, Number(blocker[1]), data));
       const correction = path.match(/^\/api\/corrections\/(\d+)\/decide$/);
       if (correction) return json(res, await decideCorrection(db, user, Number(correction[1]), data));
+      const dailyRequest = path.match(/^\/api\/daily-requests\/(\d+)\/decide$/);
+      if (dailyRequest) return json(res, await decideDailyRequest(db, user, Number(dailyRequest[1]), data));
       if (path === '/api/settings') {
         const settings = settingsData(data);
         await db.transaction(async tx => {

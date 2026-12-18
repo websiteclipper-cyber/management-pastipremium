@@ -29,12 +29,54 @@ export const submissionShift = s => (s.attendance.find(a => a.day === s.day && !
 const states = {
   none: ['Belum masuk','gray'], done: ['Selesai','green'], short: ['Durasi kurang','orange'],
   missing: ['Perlu koreksi','orange'], break: ['Istirahat','orange'], working: ['Sedang bekerja','green'],
+  leave: ['Izin disetujui','green'], early_leave: ['Izin pulang awal','green'],
   pending: ['Menunggu review','orange'], approved: ['Disetujui','green'], revision: ['Perlu revisi','orange'],
   rejected: ['Ditolak','red'], paid: ['Dibayar','green'],
 };
 export function badge(value) {
   const [label, color] = states[value] || states.none;
   return `<span class="badge ${color}"><span></span>${label}</span>`;
+}
+export const statusLabel = value => (states[value] ?? states.none)[0];
+export const requestLabels = { leave: 'Izin tidak masuk', early_leave: 'Izin pulang lebih awal', target: 'Penyesuaian target' };
+
+export function dailyPlan(s, userId, day, shift) {
+  const approved = s.dailyRequests.filter(r => r.user_id === userId && r.day === day && r.status === 'approved');
+  const leave = approved.find(r => r.kind === 'leave');
+  const early = approved.find(r => r.kind === 'early_leave');
+  const adjustment = approved.find(r => r.kind === 'target');
+  const excused = leave && (!shift || shift.provisional);
+  const status = shiftStatus(shift, s.now);
+  return {
+    status: excused ? 'leave' : status === 'short' && early ? 'early_leave' : status,
+    target: excused ? 0 : adjustment?.target ?? shift?.target ?? s.settings.target,
+    leave, early, adjustment,
+  };
+}
+
+export function recapNotes(shift, plan) {
+  const notes = shift?.early_reason ? ['Absensi · ' + shift.early_reason] : [];
+  for (const request of [plan.leave, plan.early, plan.adjustment]) {
+    if (request) {
+      const label = request.kind === 'target' ? 'Target ' + request.target + ' video' : requestLabels[request.kind];
+      notes.push(label + ' · ' + request.reason);
+      if (request.response) notes.push('Catatan owner · ' + request.response);
+    }
+  }
+  return notes;
+}
+
+export function attendanceEntries(s, owner, user) {
+  if (owner) return s.team.filter(u => u.joined_day <= s.day).map(u => ({
+    user: u, day: s.day, shift: s.attendance.find(a => a.user_id === u.id),
+  }));
+  const byDay = new Map(s.history.map(shift => [shift.day, shift]));
+  for (const request of s.dailyRequests) {
+    if (request.status === 'approved' && request.day >= s.from && request.day <= s.to && !byDay.has(request.day)) {
+      byDay.set(request.day, null);
+    }
+  }
+  return [...byDay].sort(([a], [b]) => b.localeCompare(a)).map(([day, shift]) => ({ user, day, shift }));
 }
 export const progress = (n, max, color = '') => `<div class="progress ${color}" role="progressbar" aria-label="Progres" aria-valuemin="0" aria-valuemax="${max}" aria-valuenow="${Math.min(n,max)}"><div style="width:${Math.min(100, n / Math.max(max, 1) * 100)}%"></div></div>`;
 export function avatar(name, index = 0, size = '') {
@@ -62,15 +104,16 @@ function metric(label, value, note, glyph, tone) {
 }
 
 function teamRows(s, detailed = false) {
-  return s.team.filter(u => u.joined_day <= s.day).map(user => {
-    const shift = s.attendance.find(row => row.user_id === user.id);
-    const target = shift?.target ?? s.settings.target;
+  return attendanceEntries(s, true).map(({ user, day, shift }) => {
+    const plan = dailyPlan(s, user.id, day, shift);
+    const notes = recapNotes(shift, plan);
+    const target = plan.target;
     const count = shift?.approved || 0;
     return `<tr><td><div class="person">${avatar(user.name, user.id)}<span><strong>${escape(user.name)}</strong><small>@${escape(user.username)}</small></span></div></td>
-      <td>${badge(shiftStatus(shift, s.now))}</td><td>${shift && !shift.provisional ? clockLabel(shift.start_at) : '—'}</td>
+      <td>${badge(plan.status)}</td><td>${shift && !shift.provisional ? clockLabel(shift.start_at) : '—'}</td>
       <td class="num">${shift && !shift.provisional ? duration(worked(shift,s.now), true) : '—'}</td>
-      <td><div class="tiny-progress"><span><b>${count}</b> / ${target}</span>${progress(count, target)}</div></td>
-      ${detailed ? `<td>${shift?.end_at ? clockLabel(shift.end_at) : '—'}</td><td class="wrap">${escape(shift?.early_reason || '—')}</td>` : ''}
+      <td>${target ? `<div class="tiny-progress"><span><b>${count}</b> / ${target}</span>${progress(count, target)}</div>` : 'Bebas target'}</td>
+      ${detailed ? `<td>${clockLabel(shift?.end_at)}</td><td class="wrap">${notes.map(escape).join('<br>') || '—'}</td>` : ''}
     </tr>`;
   }).join('');
 }
@@ -80,8 +123,9 @@ function summaryCounts(s) {
     pending: s.videos.filter(v => v.status === 'pending').length,
     blockers: s.blockers.filter(b => !b.resolved_at).length,
     corrections: s.corrections.filter(c => c.status === 'pending').length,
-    attendance: s.attendance.filter(a => ['short','missing'].includes(shiftStatus(a,s.now))).length,
-    target: s.attendance.filter(a => a.end_at && a.approved < a.target && a.approved + a.pending < a.target).length,
+    requests: s.dailyRequests.filter(r => r.status === 'pending').length,
+    attendance: s.attendance.filter(a => ['short','missing'].includes(dailyPlan(s,a.user_id,a.day,a).status)).length,
+    target: s.attendance.filter(a => a.end_at && a.approved + a.pending < dailyPlan(s,a.user_id,a.day,a).target).length,
   };
 }
 
@@ -92,13 +136,18 @@ function noticeRow(glyph, tone, title, description, count, route) {
 
 export function ownerHome(s, user) {
   const rows = teamRows(s);
-  const eligible = s.team.filter(u => u.joined_day <= s.day);
+  const eligible = attendanceEntries(s, true).filter(({ user, day, shift }) => dailyPlan(s,user.id,day,shift).status !== 'leave');
   const counts = summaryCounts(s);
-  const todo = counts.pending + counts.blockers + counts.corrections + counts.attendance + counts.target;
+  const todo = counts.pending + counts.blockers + counts.corrections + counts.attendance + counts.target + counts.requests;
+  const targetMet = s.attendance.filter(a => {
+    const { target } = dailyPlan(s,a.user_id,a.day,a);
+    return target > 0 && a.approved >= target;
+  }).length;
   const approved = getSum(s.attendance,'approved');
   const notes = [
     noticeRow('video-camera','yellow','Review konten','Link menunggu persetujuan',counts.pending,'konten'),
     noticeRow('clock','blue','Pengecualian absensi','Durasi kurang dan koreksi',counts.attendance + counts.corrections,'absensi'),
+    noticeRow('clipboard-text','blue','Pengajuan tim','Izin dan penyesuaian target',counts.requests,'pengajuan'),
     noticeRow('flag','rose','Kendala produksi','Laporan yang masih terbuka',counts.blockers,'absensi'),
     noticeRow('target','purple','Target belum tercapai','Sesi selesai dengan video kurang',counts.target,'absensi'),
   ];
@@ -113,7 +162,7 @@ export function ownerHome(s, user) {
     <div class="metrics">
       ${metric('Kehadiran', s.attendance.filter(a => !a.provisional).length + '<small> / ' + eligible.length + '</small>', 'Karyawan sudah check-in', 'users','mint')}
       ${metric('Konten disetujui', approved, getSum(s.attendance,'pending') + ' video menunggu review pada tanggal ini', 'video-camera','blue')}
-      ${metric('Target tercapai', s.attendance.filter(a => a.approved >= a.target).length, 'Karyawan memenuhi target video', 'target','purple')}
+      ${metric('Target tercapai', targetMet, 'Karyawan memenuhi target video', 'target','purple')}
       ${metric('Insentif tercatat', rupiah(getSum(s.attendance,'amount')), getSum(s.attendance,'bonus') + ' video tambahan disetujui', 'wallet','yellow')}
     </div>
     <div class="dashboard-grid">
@@ -126,9 +175,9 @@ export function ownerHome(s, user) {
 
 export function employeeHome(s, user) {
   const shift = s.active ?? s.attendance.find(a => a.day === s.today);
-  const status = shiftStatus(shift,s.now);
+  const plan = dailyPlan(s, user.id, shift?.day ?? s.today, shift);
   const ms = shift ? worked(shift,s.now) : 0;
-  const target = shift?.target ?? s.settings.target;
+  const target = plan.target;
   const approved = shift?.approved || 0;
   const pending = shift?.pending || 0;
   const paused = shift?.pause_at;
@@ -146,9 +195,9 @@ export function employeeHome(s, user) {
         + button('Ajukan koreksi','note-pencil','correct','secondary','data-id="' + shift.id + '"');
   }
   const description = shift && shift.day !== s.today ? 'Sesi dari ' + dateLabel(shift.day) + ' masih berlangsung.' : dateLabel(s.today,true) + ' · WIB';
-  return pageHead('Hari ini', description, button('Lapor kendala','flag','blocker','secondary'))
+  return pageHead('Hari ini', description, '<a class="button secondary" href="#pengajuan">' + icon('clipboard-text') + 'Pengajuan</a>' + button('Lapor kendala','flag','blocker','secondary'))
     + `<div class="employee-grid"><section class="panel time-panel">
-      <div class="panel-head"><div><h2>Absensi kerja</h2><p>Halo, ${escape(user.name.split(' ')[0])}. Catat jam masuk dan pulangmu.</p></div>${badge(status)}</div>
+      <div class="panel-head"><div><h2>Absensi kerja</h2><p>Halo, ${escape(user.name.split(' ')[0])}. Catat jam masuk dan pulangmu.</p></div>${badge(plan.status)}</div>
       <div class="work-time"><span>Durasi kerja efektif</span><strong id="live-timer" data-current-id="${shift?.id || ''}">${timer(ms)}</strong>
         <small>Target ${duration((shift?.minutes ?? s.settings.minutes) * 60_000)}</small>${progress(Math.floor(ms / 60_000),shift?.minutes ?? s.settings.minutes)}</div>
       <dl class="time-details"><div><dt>Jam masuk</dt><dd>${clockLabel(shift?.provisional ? null : shift?.start_at)}</dd></div>
@@ -159,8 +208,10 @@ export function employeeHome(s, user) {
       </div>
       </section>
       <section class="panel daily-target"><div class="panel-head"><div><h2>Target konten</h2><p>Video yang disetujui hari kerja ini.</p></div><div class="metric-icon mint">${icon('video-camera')}</div></div>
-        <div class="target-score"><strong>${approved}</strong><span> / ${target} video</span></div>
-        ${progress(approved,target)}<div class="target-summary"><span>${pending} menunggu review</span><span>${shift?.revisions || 0} perlu revisi</span></div>
+        ${target ? `<div class="target-score"><strong>${approved}</strong><span> / ${target} video</span></div>${progress(approved,target)}`
+          : '<div class="target-score"><strong>Bebas target</strong></div>'}
+        ${plan.adjustment ? `<p class="target-note quiet">Target disesuaikan · ${escape(plan.adjustment.reason)}</p>` : ''}
+        <div class="target-summary"><span>${pending} menunggu review</span><span>${shift?.revisions || 0} perlu revisi</span></div>
         <a class="button primary" href="#konten">${icon('link-simple')} Setor link video</a>
       </section></div>
       <div class="metrics employee-metrics">
@@ -185,23 +236,53 @@ function correctionCards(s, owner) {
     ${c.status === 'pending' && owner ? `<div class="case-actions">${button('Setujui','check','decide-correction','secondary','data-id="' + c.id + '" data-status="approved"')}${button('Tolak','','decide-correction','quiet-button','data-id="' + c.id + '" data-status="rejected"')}</div>` : badge(c.status)}</div>`).join('');
 }
 
-export function attendanceView(s, owner) {
-  const rows = owner ? teamRows(s,true) : s.history.map(a => `<tr><td><strong>${dateLabel(a.day)}</strong></td><td>${badge(shiftStatus(a,s.now))}</td>
-    <td>${clockLabel(a.provisional ? null : a.start_at)}</td><td>${clockLabel(a.end_at)}</td><td>${a.provisional ? '—' : duration(worked(a,s.now),true)}</td>
-    <td>${a.approved} / ${a.target}</td><td class="wrap">${escape(a.early_reason || '—')}</td>
-    <td>${s.corrections.some(c => c.shift_id === a.id && c.status === 'pending') ? '<span class="quiet">Menunggu</span>'
-      : button('Koreksi','note-pencil','correct','quiet-button','data-id="' + a.id + '"')}</td></tr>`).join('');
+export function attendanceView(s, owner, user) {
+  const rows = owner ? teamRows(s,true) : attendanceEntries(s,false,user).map(({ day, shift }) => {
+    const plan = dailyPlan(s,user.id,day,shift);
+    const actual = shift && !shift.provisional;
+    const waiting = shift && s.corrections.some(c => c.shift_id === shift.id && c.status === 'pending');
+    const correction = waiting ? '<span class="quiet">Menunggu</span>'
+      : shift ? button('Koreksi','note-pencil','correct','quiet-button','data-id="' + shift.id + '"') : '';
+    return `<tr><td><strong>${dateLabel(day)}</strong></td><td>${badge(plan.status)}</td>
+      <td>${clockLabel(actual ? shift.start_at : null)}</td><td>${clockLabel(shift?.end_at)}</td>
+      <td>${actual ? duration(worked(shift,s.now),true) : '—'}</td>
+      <td>${plan.target ? (shift?.approved ?? 0) + ' / ' + plan.target : 'Bebas target'}</td>
+      <td class="wrap">${recapNotes(shift,plan).map(escape).join('<br>') || '—'}</td><td>${correction}</td></tr>`;
+  }).join('');
   const sections = [
     ['Koreksi absensi','Jam kerja yang diajukan untuk diperbaiki.',correctionCards(s,owner),'note-pencil','Tidak ada pengajuan koreksi'],
     ['Kendala produksi','Laporan kendala dan tindak lanjutnya.',blockerCards(s,owner),'flag','Belum ada laporan kendala'],
   ];
-  return pageHead(owner ? 'Absensi tim' : 'Riwayat kerja', owner ? 'Lihat jam masuk, durasi kerja, dan pengajuan koreksi.' : 'Lihat sesi kerja, koreksi, dan kendala yang sudah dicatat.',
+  return pageHead(owner ? 'Absensi tim' : 'Riwayat kerja', 'Lihat jam kerja, izin, dan alasan penyesuaian target.',
     (owner ? '' : button('Ajukan absensi terlewat','note-pencil','correct-missing','secondary')) + button('Ekspor CSV','download-simple','export-attendance','secondary'))
     + `<section class="panel"><div class="panel-head"><div><h2>Catatan absensi</h2><p>Jam ditampilkan dalam WIB.</p></div>${owner ? dayFilter(s) : ''}</div>
-    ${owner ? '' : rangeFilter(s)}${table(owner ? ['Karyawan','Status','Masuk','Durasi','Target','Pulang','Alasan'] : ['Tanggal','Status','Masuk','Pulang','Durasi','Target','Catatan',''],
+    ${owner ? '' : rangeFilter(s)}${table(owner ? ['Karyawan','Status','Masuk','Durasi','Target','Pulang','Catatan'] : ['Tanggal','Status','Masuk','Pulang','Durasi','Target','Catatan',''],
       rows,empty('clock','Belum ada catatan absensi'))}</section>
     <div class="sub-grid">${sections.map(([title,desc,body,glyph,noData]) => `<section class="panel"><div class="panel-head"><div><h2>${title}</h2><p>${desc}</p></div></div>
       ${body || empty(glyph,noData)}</section>`).join('')}</div>`;
+}
+
+function requestCard(r, owner) {
+  const label = requestLabels[r.kind] + (r.kind === 'target' ? ' · ' + r.target + ' video' : '');
+  const pending = r.status === 'pending';
+  return `<div class="case-row"><div class="notice-icon ${r.kind === 'target' ? 'purple' : 'blue'}">${icon(r.kind === 'target' ? 'target' : 'calendar-blank')}</div>
+    <div class="case-copy"><strong>${owner ? escape(r.name) + ' · ' : ''}${label}</strong>
+      <p>${dateLabel(r.day)} · ${escape(r.reason)}</p>
+      ${pending ? '' : `<small>${escape(r.reviewer)} · ${dateLabel(r.reviewed_at)}${r.response ? ' · ' + escape(r.response) : ''}</small>`}</div>
+    ${pending && owner ? `<div class="case-actions">${button('Setujui','check','decide-request','secondary','data-id="' + r.id + '" data-status="approved"')}${button('Tolak','','decide-request','quiet-button','data-id="' + r.id + '" data-status="rejected"')}</div>`
+      : badge(r.status)}</div>`;
+}
+
+export function dailyRequestsView(s, owner) {
+  const controls = owner ? (s.team.length ? button('Atur target harian','target','adjust-target','primary') : '')
+    : button('Ajukan izin','calendar-blank','request-leave','secondary') + button('Ajukan penyesuaian target','target','request-target','primary');
+  const pending = s.dailyRequests.filter(r => r.status === 'pending').map(r => requestCard(r,owner)).join('');
+  const decisions = s.dailyRequests.filter(r => r.status !== 'pending').map(r => requestCard(r,owner)).join('');
+  return pageHead('Pengajuan', 'Izin tidak masuk, izin pulang lebih awal, dan penyesuaian target per tanggal kerja.', controls)
+    + `<section class="panel"><div class="panel-head"><div><h2>Menunggu keputusan</h2><p>Pengajuan mulai berlaku setelah disetujui owner.</p></div></div>
+      ${pending || empty('clipboard-text','Tidak ada pengajuan yang menunggu')}</section>
+    <section class="panel section-gap"><div class="panel-head"><div><h2>Riwayat keputusan</h2><p>Keputusan 30 hari terakhir dan pengajuan pada periode yang dipilih.</p></div></div>
+      ${rangeFilter(s)}${decisions || empty('calendar-check','Belum ada keputusan')}</section>`;
 }
 
 const labels = { pending: 'Menunggu', approved: 'Disetujui', revision: 'Perlu revisi', rejected: 'Ditolak', day: 'Semua status' };
@@ -300,9 +381,10 @@ export function sopView(s) {
     ['sign-in','Mulai kerja','Check-in saat benar-benar mulai. Target durasi saat ini ' + duration(s.settings.minutes * 60_000) + ' efektif. Gunakan tombol istirahat dan lanjut saat mengambil jeda.'],
     ['video-camera','Setor hasil','Kumpulkan link video dari akun penugasan, satu link per baris. Owner meninjau video yang bisa dibuka dan sesuai brief. Satu link video yang dikenali hanya bisa diklaim sekali.'],
     ['target','Penuhi target','Target saat ini ' + s.settings.target + ' video disetujui per hari kerja. Video berstatus perlu revisi bisa dikirim ulang. Durasi kerja dan target video dicatat masing-masing.'],
-    ['wallet','Lihat insentif','Video disetujui yang melebihi target mendapat ' + rupiah(s.settings.rate) + ' per video menurut tarif sesi kerja. Pembayaran ditandai oleh owner.'],
+    ['clipboard-text','Ajukan izin atau target','Pilih tanggal kerja dan isi alasan di menu Pengajuan. Izin dan perubahan target dicatat di rekap setelah owner menyetujuinya.'],
+    ['wallet','Lihat insentif','Video disetujui yang melebihi kuota dasar sesi mendapat ' + rupiah(s.settings.rate) + ' per video. Penyesuaian target harian hanya berlaku untuk evaluasi produksi. Pembayaran ditandai oleh owner.'],
     ['flag','Laporkan kendala','Laporkan jika bahan belum tersedia, akun bermasalah, atau unggahan gagal. Laporan masuk ke daftar tindak lanjut owner.'],
-    ['sign-out','Akhiri kerja','Check-out saat selesai bekerja. Isi alasan jika durasinya masih kurang. Ajukan koreksi jika lupa absen atau waktu yang tercatat perlu diperbaiki.'],
+    ['sign-out','Akhiri kerja','Check-out saat selesai bekerja. Jika durasi masih kurang, gunakan izin pulang awal yang disetujui atau isi alasan saat check-out. Ajukan koreksi jika catatan jam perlu diperbaiki.'],
   ];
   return pageHead('SOP kerja','Panduan absensi dan pelaporan konten untuk tim.')
     + `<div class="sop-grid">${parts.map(([glyph,title,desc]) => `<article class="panel sop-card"><span class="metric-icon mint">${icon(glyph)}</span>

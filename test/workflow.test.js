@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request as httpRequest } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { postgresDatabase } from '../src/database.js';
 import { createApp } from '../src/server.js';
@@ -10,8 +10,10 @@ import { minute, workday, timestamp, videoLink } from '../src/domain.js';
 import {
   attendanceAction, requestCorrection, decideCorrection, addBlocker, resolveBlocker,
   submitLinks, resubmit, reviewVideos, recordPayment, appState,
+  addDailyRequest, decideDailyRequest,
 } from '../src/operations.js';
 import { deliverPush, scheduleReminders, validSubscription } from '../src/reminders.js';
+import { attendanceEntries, attendanceView, dailyPlan, dailyRequestsView } from '../public/views.js';
 import vercelHandler from '../api/index.js';
 
 const employee = { id: 2, name: 'Nadia', username: 'nadia', role: 'employee', joined_day: '2026-12-01' };
@@ -19,12 +21,14 @@ const owner = { id: 1, name: 'Raka', username: 'raka', role: 'owner', joined_day
 const day = '2026-12-16';
 const start = timestamp(day, '10:00');
 
-const migration = await readFile(new URL('../supabase/migrations/20261217080453_ruang_kerja.sql', import.meta.url), 'utf8');
+const migrationDir = new URL('../supabase/migrations/', import.meta.url);
+const migrations = await Promise.all((await readdir(migrationDir)).filter(name => name.endsWith('.sql')).sort()
+  .map(name => readFile(new URL(name, migrationDir), 'utf8')));
 const backends = [
   ['SQLite', async () => openStore(':memory:')],
   ['PostgreSQL', async () => {
     const pg = new PGlite({ parsers: { 1082: value => value, 20: Number } });
-    await pg.exec(migration);
+    for (const migration of migrations) await pg.exec(migration);
     let tail = Promise.resolve();
     return postgresDatabase({
       async connect() {
@@ -146,6 +150,63 @@ for (const [name, open] of backends) {
     assert.equal((await db.get('SELECT COUNT(*) AS count FROM push_queue')).count, 0);
   });
 
+  test(`applies approved leave and daily targets while keeping the session bonus quota (${name})`, async t => {
+    const db = await fixture(t, open);
+    const nextDay = '2026-12-17';
+    const params = new URLSearchParams({day,from:day,to:nextDay});
+    const state = async (user = employee, time = start) => appState(db,user,params,time);
+    const plan = data => dailyPlan(data,employee.id,day,data.attendance[0]);
+    await setSetting(db,'business',{...await getSetting(db,'business'),cutoff:'11:00'});
+    await attendanceAction(db,employee,{action:'in'},start);
+
+    const proposed = {day,kind:'target',target:0,reason:'Bahan belum tersedia <uji>'};
+    await assert.rejects(() => addDailyRequest(db,employee,{...proposed,target:-1},start),/bilangan bulat/);
+    const { id: targetId } = await addDailyRequest(db,employee,proposed,start);
+    await assert.rejects(() => addDailyRequest(db,employee,proposed,start),/Sudah ada pengajuan/);
+    assert.equal(plan(await state()).target,20);
+    await decideDailyRequest(db,owner,targetId,{status:'approved',response:'Produksi ditunda'},start);
+    await assert.rejects(() => decideDailyRequest(db,owner,targetId,{status:'approved'},start),/sudah ditangani/);
+    assert.equal(plan(await state()).target,0);
+    await scheduleReminders(db,start+4*60*minute);
+    assert.equal((await db.get("SELECT COUNT(*) AS n FROM notifications WHERE event_key LIKE 'shift:%:progress'")).n,0);
+
+    const early = {day,kind:'early_leave',reason:'Janji dokter'};
+    const denied = await addDailyRequest(db,employee,early,start);
+    const checkout = () => attendanceAction(db,employee,{action:'out'},start+5*60*minute);
+    await assert.rejects(checkout,/Tuliskan alasan/);
+    await assert.rejects(() => decideDailyRequest(db,owner,denied.id,{status:'rejected'},start),/Isi alasan/);
+    await decideDailyRequest(db,owner,denied.id,{status:'rejected',response:'Pilih jadwal baru'},start);
+    await assert.rejects(checkout,/Tuliskan alasan/);
+    const allowed = await addDailyRequest(db,employee,early,start+minute);
+    await decideDailyRequest(db,owner,allowed.id,{status:'approved'},start+minute);
+    await checkout();
+    assert.equal(plan(await state()).status,'early_leave');
+
+    const links = Array.from({length:21},(_,i) => 'https://www.tiktok.com/@akun/video/' + (432100+i));
+    const result = await submitLinks(db,employee,{shiftId:(await state()).attendance[0].id,links:links.join('\n')},start+6*60*minute);
+    assert.equal(result.inserted,21);
+    const ids = (await db.all('SELECT id FROM videos ORDER BY id')).map(v => v.id);
+    await reviewVideos(db,owner,{ids,status:'approved'},start+6*60*minute);
+    const employeeState = await state(employee,start+6*60*minute);
+    assert.equal(employeeState.attendance[0].target,20);
+    assert.equal(employeeState.bonusVideos.length,1);
+    assert.equal(employeeState.bonusVideos[0].amount,500);
+    assert.match(attendanceView(employeeState,false,employee),/Bahan belum tersedia &lt;uji&gt;/);
+    assert.match(attendanceView(await state(owner),true,owner),/Produksi ditunda/);
+    assert.match(dailyRequestsView(employeeState,false),/Pilih jadwal baru/);
+
+    await addDailyRequest(db,owner,{...proposed,userId:employee.id,target:12,reason:'Bahan sudah tersedia'},start+7*60*minute);
+    assert.equal(plan(await state()).target,12);
+    const permission = await addDailyRequest(db,employee,{day:nextDay,kind:'leave',reason:'Urusan keluarga'},start);
+    await decideDailyRequest(db,owner,permission.id,{status:'approved'},start);
+    await scheduleReminders(db,timestamp(nextDay,'11:00'));
+    assert.equal((await db.get("SELECT COUNT(*) AS n FROM notifications WHERE event_key LIKE 'checkin:%'")).n,0);
+    const later = await state(employee,timestamp(nextDay,'11:00'));
+    assert.equal(dailyPlan(later,employee.id,nextDay,null).status,'leave');
+    assert.equal(attendanceEntries(later,false,employee).find(row => row.day === nextDay).shift,null);
+    assert.match(attendanceView(later,false,employee),/Urusan keluarga/);
+  });
+
   test(`protects owner actions, blocks cross-origin posts, and scopes employee records (${name})`, async t => {
     const db = await open();
     const {server} = await createApp({db,runJobs:false});
@@ -173,8 +234,17 @@ for (const [name, open] of backends) {
     const {id} = await checkIn.json();
     assert.equal((await post('/videos',{shiftId:id,links:'https://example.com/video'},dimas)).status,400);
     assert.equal((await post('/videos/review',{ids:[1],status:'approved'},nadia)).status,403);
+    const requested = await post('/daily-requests',{day:workday(),kind:'target',target:12,reason:'Bahan terbatas'},nadia);
+    assert.equal(requested.status,200);
+    const decision = '/daily-requests/' + (await requested.json()).id + '/decide';
+    assert.equal((await post(decision,{status:'approved'},nadia)).status,403);
     const ownState = await fetch(base + '/api/state',{headers:{Cookie:dimas}});
-    assert.deepEqual((await ownState.json()).attendance,[]);
+    const unrelated = await ownState.json();
+    assert.deepEqual(unrelated.attendance,[]);
+    assert.deepEqual(unrelated.dailyRequests,[]);
+    assert.equal((await post(decision,{status:'approved',response:'Disetujui'},ownerCookie)).status,200);
+    const nadiaState = await fetch(base + '/api/state',{headers:{Cookie:nadia}});
+    assert.equal((await nadiaState.json()).dailyRequests[0].status,'approved');
   });
 }
 

@@ -23,6 +23,7 @@ Buka [setup owner](http://127.0.0.1:4318/) pada komputer server. Buat akun owner
 
 - Durasi 480 menit efektif dari check-in hingga check-out setelah dikurangi istirahat yang dicatat. Jam kerja ditampilkan dalam WIB. Sesi yang selesai setelah tengah malam tetap mengikuti tanggal check-in.
 - Kuota 20 video yang disetujui. Setiap video sah berikutnya mendapat Rp500. Tarif dan target mengikuti pengaturan saat sesi dibuat.
+- Karyawan dapat mengajukan izin tidak masuk, izin pulang lebih awal, atau penyesuaian target untuk satu tanggal kerja. Setelah owner menyetujui, alasan tampil di rekap absensi dan ekspor CSV. Owner juga dapat menetapkan target langsung dengan alasan. Target harian dipakai untuk evaluasi produksi dan kuota dasar sesi dipakai untuk menghitung insentif.
 - Jadwal awal Senin–Jumat. Jam pengingat check-in kosong sampai owner mengisinya. Durasi, kuota, tarif, jadwal, dan jam pengingat dapat diubah.
 - Pengingat progres mengikuti setengah durasi kerja. Pengingat check-out muncul saat target durasi tercapai dan disusul pengingat koreksi jika check-out belum tercatat satu jam kemudian.
 - Pemeriksaan otomatis mencakup format URL serta duplikat yang bisa dikenali. Owner tetap mengecek apakah video bisa dibuka, berasal dari akun penugasan, dan sesuai brief. Link pendek dari platform yang tidak bisa diidentifikasi perlu diperiksa saat review.
@@ -30,7 +31,7 @@ Buka [setup owner](http://127.0.0.1:4318/) pada komputer server. Buat akun owner
 
 ## Vercel dan Supabase
 
-1. Terapkan [migrasi PostgreSQL](supabase/migrations/20261217080453_ruang_kerja.sql) sekali pada proyek Supabase. Migrasi membuat skema privat `ruang_kerja` untuk akses dari server. Skema ini tetap di luar daftar **Exposed schemas** pada Data API.
+1. Terapkan migrasi di [supabase/migrations](supabase/migrations) sesuai urutan nama file sebelum deploy. Pada proyek yang sudah memakai aplikasi, terapkan migrasi baru yang belum tercatat saja. Migrasi membuat skema privat `ruang_kerja` untuk akses dari server. Skema ini tetap di luar daftar **Exposed schemas** pada Data API.
 2. Dari **Connect** di Supabase, ambil URI **Transaction pooler** dan gunakan untuk `DATABASE_URL` di pengaturan proyek Vercel. URI dan kode rahasia disimpan sebagai environment variables pada server. Lihat [panduan koneksi Supabase](https://supabase.com/docs/guides/database/connecting-to-postgres#shared-pooler-transaction-mode).
 3. Siapkan environment variables produksi di bawah, lalu deploy dari cabang yang terhubung. Konfigurasi memilih preset **Other**, menjalankan `npm run build` untuk tampilan, dan mendaftarkan API sebagai fungsi Node.js.
 4. Buka domain produksi dan gunakan `SETUP_TOKEN` untuk membuat akun owner pertama. Coba login karyawan, check-in, setor video, review, catat insentif, dan aktifkan pengingat di satu HP sebelum mengundang tim.

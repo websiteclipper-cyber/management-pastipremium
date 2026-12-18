@@ -8,6 +8,9 @@ export function scheduleReminders(db, now = Date.now()) {
     const settings = await getSetting(tx, 'business');
     const shifts = await tx.all(`
       SELECT s.*,
+        COALESCE((SELECT r.target FROM daily_requests r
+          WHERE r.user_id=s.user_id AND r.day=s.day AND r.kind='target' AND r.status='approved'
+          ORDER BY r.reviewed_at DESC,r.id DESC LIMIT 1), s.target) AS daily_target,
         (SELECT COUNT(*) FROM videos v WHERE v.shift_id=s.id AND v.status IN ('pending','approved')) AS submitted,
         EXISTS(SELECT 1 FROM blockers b WHERE b.shift_id=s.id AND b.resolved_at IS NULL) AS blocked
       FROM shifts s WHERE s.end_at IS NULL AND s.detached_at IS NULL
@@ -21,16 +24,18 @@ export function scheduleReminders(db, now = Date.now()) {
       } else if (worked >= targetMs) {
         await notify(tx, shift.user_id, reminderDayKey(shift, 'checkout'), 'Durasi kerja sudah tercapai',
           'Cek progres konten dan catat jam pulang saat selesai bekerja.', 'hari-ini', now);
-      } else if (!shift.pause_at && !shift.blocked && worked >= targetMs / 2 && shift.submitted < Math.ceil(shift.target / 2)) {
+      } else if (!shift.pause_at && !shift.blocked && worked >= targetMs / 2 && shift.submitted < Math.ceil(shift.daily_target / 2)) {
         await notify(tx, shift.user_id, reminderDayKey(shift, 'progress'), 'Saatnya cek progres konten',
-          'Link yang tercatat saat ini ' + shift.submitted + ' dari target ' + shift.target + ' video.', 'konten', now);
+          'Link yang tercatat saat ini ' + shift.submitted + ' dari target ' + shift.daily_target + ' video.', 'konten', now);
       }
     }
     if (isWorkday(day, settings) && settings.cutoff && now >= timestamp(day, settings.cutoff)) {
       const missing = await tx.all(`
         SELECT u.id FROM users u WHERE u.role='employee' AND u.joined_day<=?
           AND NOT EXISTS (SELECT 1 FROM shifts s WHERE s.day=? AND s.user_id=u.id)
-      `, day, day);
+          AND NOT EXISTS (SELECT 1 FROM daily_requests r
+            WHERE r.day=? AND r.user_id=u.id AND r.kind='leave' AND r.status='approved')
+      `, day, day, day);
       for (const user of missing) {
         await notify(tx, user.id, 'checkin:' + day + ':' + user.id, 'Check-in belum tercatat',
           'Catat jam masuk saat mulai bekerja.', 'hari-ini', now);

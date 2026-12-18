@@ -1,6 +1,7 @@
 import {
   escape, icon, avatar, button, empty, rupiah, dateLabel, clockLabel, localInput, timer, duration, worked, submissionShift,
   ownerHome, employeeHome, attendanceView, contentView, incentiveView, employeesView, settingsView, sopView,
+  attendanceEntries, dailyPlan, dailyRequestsView, recapNotes, requestLabels, statusLabel,
 } from './views.js';
 
 const shell = document.querySelector('#app');
@@ -8,10 +9,11 @@ const dialog = document.querySelector('#dialog');
 const toast = document.querySelector('#toast');
 const routes = {
   owner: [['ringkasan','squares-four','Ringkasan'], ['absensi','clock','Absensi'],
-    ['konten','video-camera','Konten'], ['insentif','wallet','Insentif'], ['karyawan','users','Karyawan'],
+    ['konten','video-camera','Konten'], ['insentif','wallet','Insentif'], ['pengajuan','clipboard-text','Pengajuan'], ['karyawan','users','Karyawan'],
     ['pengaturan','gear-six','Pengaturan'], ['sop','book-open','SOP kerja']],
   employee: [['hari-ini','house','Hari ini'], ['konten','video-camera','Konten saya'],
-    ['insentif','wallet','Insentif saya'], ['riwayat','clock-counter-clockwise','Riwayat kerja'], ['sop','book-open','SOP kerja']],
+    ['insentif','wallet','Insentif saya'], ['riwayat','clock-counter-clockwise','Riwayat kerja'],
+    ['pengajuan','clipboard-text','Pengajuan'], ['sop','book-open','SOP kerja']],
 };
 let session;
 let data;
@@ -130,6 +132,10 @@ function sidebar(active) {
   const user = session.user;
   const name = data.settings.name;
   const nav = routes[role()];
+  const counts = owner() ? {
+    konten: data.videos.filter(v => v.status === 'pending').length,
+    pengajuan: data.dailyRequests.filter(r => r.status === 'pending').length,
+  } : {};
   return `<aside class="sidebar ${drawer ? 'open' : ''}">
     <a class="brand" href="#${nav[0][0]}" aria-label="${escape(name)}">${brand(name)}</a>
     <div class="workspace"><span class="workspace-icon">${icon(owner() ? 'buildings' : 'briefcase')}</span>
@@ -137,9 +143,9 @@ function sidebar(active) {
       <span class="workspace-status" title="Aktif"></span>
     </div>
     <nav aria-label="Navigasi utama"><div class="nav-label">MENU UTAMA</div>
-      ${nav.map(([path, glyph, label],index) => `${index === (owner() ? 5 : 4) ? '<div class="nav-divider"></div>' : ''}
+      ${nav.map(([path, glyph, label]) => `${path === (owner() ? 'pengaturan' : 'sop') ? '<div class="nav-divider"></div>' : ''}
        <a href="#${path}" ${path === active ? 'class="active" aria-current="page"' : ''}>${icon(glyph)}<span>${label}</span>
-       ${path === 'konten' && owner() && data.videos.some(v => v.status === 'pending') ? `<b class="nav-count">${data.videos.filter(v => v.status === 'pending').length}</b>` : ''}</a>`).join('')}
+       ${counts[path] ? `<b class="nav-count">${counts[path]}</b>` : ''}</a>`).join('')}
     </nav>
     <div class="sidebar-foot">
       ${session.demo ? `<button class="demo-switch" type="button" data-act="demo-${owner() ? 'employee' : 'owner'}">${icon('arrows-left-right')} Coba tampilan ${owner() ? 'karyawan' : 'owner'}</button>` : ''}
@@ -159,7 +165,8 @@ function render() {
   const active = route();
   const page = {
     ringkasan: () => ownerHome(data,session.user), 'hari-ini': () => employeeHome(data,session.user),
-    absensi: () => attendanceView(data,true), riwayat: () => attendanceView(data,false),
+    absensi: () => attendanceView(data,true,session.user), riwayat: () => attendanceView(data,false,session.user),
+    pengajuan: () => dailyRequestsView(data,owner()),
     konten: () => contentView(data,owner(),contentTab || (owner() ? 'pending' : 'day'),selection,session.user),
     insentif: () => incentiveView(data,owner()), karyawan: () => employeesView(data),
     pengaturan: () => settingsView(data), sop: () => sopView(data),
@@ -252,9 +259,14 @@ function exportCsv(type) {
   const first = data.from;
   const last = data.to;
   const rows = type === 'attendance'
-    ? [['Nama','Tanggal kerja','Check-in WIB','Check-out WIB','Menit efektif','Konten disetujui','Target','Alasan'],
-      ...(owner() ? data.attendance : data.history).filter(a => !a.provisional).map(a => [a.name,a.day,clockLabel(a.start_at),clockLabel(a.end_at),
-        Math.floor(worked(a,data.now)/60_000),a.approved,a.target,a.early_reason])]
+    ? [['Nama','Tanggal kerja','Status','Check-in WIB','Check-out WIB','Menit efektif','Konten disetujui','Target harian','Catatan'],
+      ...attendanceEntries(data,owner(),session.user).flatMap(({ user, day, shift }) => {
+        const plan = dailyPlan(data,user.id,day,shift);
+        const actual = shift && !shift.provisional;
+        if (!actual && !plan.leave && !plan.early && !plan.adjustment) return [];
+        return [[user.name,day,statusLabel(plan.status),actual ? clockLabel(shift.start_at) : '',shift?.end_at ? clockLabel(shift.end_at) : '',
+          actual ? Math.floor(worked(shift,data.now)/60_000) : '',shift?.approved ?? 0,plan.target,recapNotes(shift,plan).join(' | ')]];
+      })]
     : [['Nama','Tanggal kerja','Link','Nominal','Status'],
       ...data.bonusVideos.map(v => [v.name,v.day,v.url,v.amount,v.payment_id ? 'Dibayar' : 'Belum dibayar'])];
   const cell = value => {
@@ -305,8 +317,10 @@ const actions = {
   'check-out': () => {
     const shift = data.active;
     const short = worked(shift, Date.now() + clockDelta) < shift.minutes * 60_000;
-    modal('Check-out',short ? 'Durasi kerja efektif masih di bawah target.' : 'Jam pulang akan dicatat sesuai waktu sekarang.','checkout',
-      short ? area('Alasan pulang lebih awal','reason','required') : '', 'Catat jam pulang');
+    const permission = dailyPlan(data,session.user.id,shift.day,shift).early;
+    const message = short && permission ? 'Izin pulang lebih awal disetujui. Jam pulang aktual akan dicatat.'
+      : short ? 'Durasi kerja efektif masih di bawah target.' : 'Jam pulang akan dicatat sesuai waktu sekarang.';
+    modal('Check-out',message,'checkout',short && !permission ? area('Alasan pulang lebih awal','reason','required') : '', 'Catat jam pulang');
   },
   correct: el => {
     const id = Number(el.dataset.id);
@@ -327,6 +341,34 @@ const actions = {
     modal(reject ? 'Tolak koreksi' : 'Setujui koreksi','Keputusan ini akan terlihat di riwayat karyawan.','decide-correction',
       area(reject ? 'Alasan penolakan' : 'Catatan (opsional)','response',reject ? 'required' : ''),
       reject ? 'Tolak koreksi' : 'Setujui koreksi',{ meta:'data-id="' + el.dataset.id + '" data-status="' + el.dataset.status + '"', warning:reject });
+  },
+  'request-leave': () => modal('Ajukan izin','Pilih jenis izin dan tanggal kerja untuk ditinjau owner.','daily-request',
+    `<label><span id="leave-kind-label">Jenis izin</span><select name="kind" aria-labelledby="leave-kind-label" required><option value="leave">Izin tidak masuk</option>
+      <option value="early_leave">Izin pulang lebih awal</option></select></label>`
+    + input('Tanggal kerja','day','date',data.active?.day ?? data.today,'required')
+    + area('Alasan izin','reason','required'),'Kirim pengajuan'),
+  'request-target': () => modal('Ajukan penyesuaian target','Isi 0 untuk mengajukan bebas target. Kuota dasar insentif tetap mengikuti sesi kerja.','daily-request',
+    '<input type="hidden" name="kind" value="target">'
+    + input('Tanggal kerja','day','date',data.active?.day ?? data.today,'required')
+    + input('Target video yang diajukan','target','number','','min="0" max="300" required')
+    + area('Alasan penyesuaian','reason','required'),'Kirim pengajuan'),
+  'adjust-target': () => modal('Atur target harian','Target langsung berlaku untuk tanggal yang dipilih. Isi 0 untuk bebas target. Kuota dasar insentif tetap mengikuti sesi kerja.','daily-request',
+    '<input type="hidden" name="kind" value="target">'
+    + `<label><span id="target-employee-label">Karyawan</span><select name="userId" aria-labelledby="target-employee-label" required><option value="">Pilih karyawan</option>
+      ${data.team.map(u => `<option value="${u.id}">${escape(u.name)} (@${escape(u.username)})</option>`).join('')}</select></label>`
+    + input('Tanggal kerja','day','date',data.day,'required')
+    + input('Target video','target','number','','min="0" max="300" required')
+    + area('Alasan penyesuaian','reason','required'),'Simpan target'),
+  'decide-request': el => {
+    const request = data.dailyRequests.find(r => r.id === Number(el.dataset.id) && r.status === 'pending');
+    if (!request) return;
+    const reject = el.dataset.status === 'rejected';
+    const label = reject ? 'Tolak pengajuan' : 'Setujui pengajuan';
+    const target = request.kind === 'target' ? ' · ' + request.target + ' video' : '';
+    const description = escape(request.name) + ' · ' + requestLabels[request.kind] + target + ' · ' + dateLabel(request.day) + ' · ' + escape(request.reason);
+    modal(label,description,'decide-request',
+      area(reject ? 'Alasan penolakan' : 'Catatan owner (opsional)','response',reject ? 'required' : ''),
+      label,{meta:'data-id="' + request.id + '" data-status="' + (reject ? 'rejected' : 'approved') + '"',warning:reject});
   },
   blocker: () => modal('Lapor kendala','Owner akan melihat laporan ini.','blocker',
     `<label>Jenis kendala<select name="kind" required><option value="">Pilih kendala</option>
@@ -379,6 +421,14 @@ const forms = {
     breaks:Number(fields.get('breaks')),reason:trim('reason',fields)},'Koreksi diajukan.'),
   'decide-correction': (fields, el) => call('/corrections/' + el.dataset.id + '/decide',
     {status:el.dataset.status,response:trim('response',fields)},'Keputusan koreksi disimpan.'),
+  'daily-request': fields => {
+    const request = Object.fromEntries(fields);
+    if (request.kind === 'target') request.target = Number(request.target);
+    if (owner()) request.userId = Number(request.userId);
+    return call('/daily-requests',request,owner() ? 'Target harian disimpan.' : 'Pengajuan dikirim.');
+  },
+  'decide-request': (fields, el) => call('/daily-requests/' + el.dataset.id + '/decide',
+    {status:el.dataset.status,response:trim('response',fields)},'Keputusan pengajuan disimpan.'),
   blocker: fields => call('/blockers',Object.fromEntries(fields),'Kendala dilaporkan.'),
   resolve: (fields, el) => call('/blockers/' + el.dataset.id + '/resolve',Object.fromEntries(fields),'Kendala ditangani.'),
   employee: fields => call('/employees',Object.fromEntries(fields),'Akun karyawan dibuat.'),

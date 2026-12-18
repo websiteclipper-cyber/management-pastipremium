@@ -57,6 +57,19 @@ export function openStore(path) {
       reviewed_at INTEGER, response TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS pending_correction ON corrections(shift_id) WHERE status = 'pending';
+    CREATE TABLE IF NOT EXISTS daily_requests (
+      id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), day TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('leave','early_leave','target')),
+      target INTEGER, reason TEXT NOT NULL CHECK (length(trim(reason)) BETWEEN 1 AND 300),
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+      response TEXT, created_at INTEGER NOT NULL, reviewed_at INTEGER, reviewer_id INTEGER REFERENCES users(id),
+      CHECK ((kind = 'target' AND target IS NOT NULL AND target BETWEEN 0 AND 300)
+        OR (kind <> 'target' AND target IS NULL)),
+      CHECK ((status = 'pending' AND reviewed_at IS NULL AND reviewer_id IS NULL)
+        OR (status <> 'pending' AND reviewed_at IS NOT NULL AND reviewer_id IS NOT NULL))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS pending_daily_request ON daily_requests(user_id, day, kind) WHERE status = 'pending';
+    CREATE INDEX IF NOT EXISTS daily_request_by_day ON daily_requests(day, user_id, kind, status, reviewed_at DESC, id DESC);
     CREATE TABLE IF NOT EXISTS notifications (
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), event_key TEXT UNIQUE NOT NULL,
       title TEXT NOT NULL, body TEXT NOT NULL, route TEXT NOT NULL, created_at INTEGER NOT NULL,

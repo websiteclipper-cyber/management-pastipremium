@@ -89,9 +89,15 @@ async function readState(db, user, params, now) {
     SELECT c.*,s.day,s.user_id,u.name FROM corrections c JOIN shifts s ON s.id=c.shift_id JOIN users u ON u.id=s.user_id
     WHERE (s.day BETWEEN ? AND ? OR c.status='pending')
   ` + (owner ? '' : ' AND s.user_id=?') + ' ORDER BY c.created_at DESC', ...range);
+  const dailyRequests = await db.all(`
+    SELECT r.*,u.name,reviewer.name AS reviewer
+    FROM daily_requests r JOIN users u ON u.id=r.user_id LEFT JOIN users reviewer ON reviewer.id=r.reviewer_id
+    WHERE (r.day BETWEEN ? AND ? OR r.day IN (?,?,?) OR r.status='pending' OR r.reviewed_at>=?)
+  ` + (owner ? '' : ' AND r.user_id=?') + ' ORDER BY COALESCE(r.reviewed_at, r.created_at) DESC, r.id DESC',
+  ...[from, to, day, today, active?.day ?? today, now - 30 * dayLength], ...(owner ? [] : [user.id]));
   const notifications = await db.all('SELECT id,title,body,route,created_at,read_at FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 40', user.id);
   return { today, day, from, to, now, settings, team, attendance, active, history, videos, totals, bonusVideos, payments, blockers, corrections,
-    notifications, expectedDay: isWorkday(day, settings), yesterday: workday(now - dayLength),
+    dailyRequests, notifications, expectedDay: isWorkday(day, settings), yesterday: workday(now - dayLength),
   };
 }
 
@@ -125,7 +131,11 @@ export async function attendanceAction(db, user, data, now = Date.now()) {
     } else if (action === 'out') {
       const reason = clean(data.reason);
       const time = elapsed(shift, now);
-      requireValue(time.effective >= shift.minutes * minute || reason, 'Tuliskan alasan jika durasi kerja masih kurang.');
+      if (time.effective < shift.minutes * minute && !reason) {
+        const permission = await tx.get(`SELECT id FROM daily_requests
+          WHERE user_id=? AND day=? AND kind='early_leave' AND status='approved'`, user.id, shift.day);
+        requireValue(permission, 'Tuliskan alasan jika durasi kerja masih kurang.');
+      }
       await tx.run('UPDATE shifts SET end_at=?, pause_at=NULL, break_ms=?, early_reason=? WHERE id=?', now, time.breakMs, reason || null, shift.id);
     } else {
       throw new RequestError(400, 'Tindakan absensi tidak dikenal.');
@@ -306,6 +316,61 @@ export async function decideCorrection(db, user, id, data, now = Date.now()) {
     await audit(tx, user, 'correction_' + status, 'shift', old.id, { previous: old, correctionId: id, response });
     await notify(tx, old.user_id, 'correction:' + id, 'Koreksi absensi ' + (status === 'approved' ? 'disetujui' : 'ditolak'),
       response || 'Lihat riwayat absensi untuk detailnya.', 'riwayat', now);
+    return { id };
+  });
+}
+
+const requestLabels = { leave: 'Izin tidak masuk', early_leave: 'Izin pulang lebih awal', target: 'Penyesuaian target' };
+
+export async function addDailyRequest(db, user, data, now = Date.now()) {
+  const direct = user.role === 'owner';
+  requireValue(direct || user.role === 'employee', 'Akses pengajuan ditolak.', 403);
+  const { day, kind } = data;
+  const reason = clean(data.reason);
+  requireValue(validDay(day) && Object.hasOwn(requestLabels, kind) && reason, 'Lengkapi tanggal, jenis, dan alasan.');
+  requireValue(!direct || kind === 'target', 'Owner dapat menetapkan penyesuaian target.');
+  requireValue(!direct || integer(data.userId, 1, Number.MAX_SAFE_INTEGER), 'Pilih karyawan.');
+  const target = kind === 'target' ? data.target : null;
+  requireValue(kind !== 'target' || integer(target, 0, 300), 'Target harus bilangan bulat antara 0 dan 300 video.');
+  return db.transaction(async tx => {
+    const employee = direct
+      ? await tx.get("SELECT id,joined_day FROM users WHERE id=? AND role='employee'", data.userId)
+      : user;
+    requireValue(employee, 'Karyawan tidak ditemukan.', 404);
+    requireValue(day >= employee.joined_day, 'Tanggal mendahului tanggal bergabung karyawan.');
+    const duplicate = await tx.get(`SELECT id FROM daily_requests WHERE user_id=? AND day=? AND kind=?
+      AND (status='pending' OR (kind <> 'target' AND status='approved'))`, employee.id, day, kind);
+    requireValue(!duplicate, 'Sudah ada pengajuan aktif untuk jenis dan tanggal ini.', 409);
+    const status = direct ? 'approved' : 'pending';
+    const id = await tx.insert(`INSERT INTO daily_requests(user_id,day,kind,target,reason,status,created_at,reviewed_at,reviewer_id)
+      VALUES(?,?,?,?,?,?,?,?,?)`, employee.id, day, kind, target, reason, status, now, direct ? now : null, direct ? user.id : null);
+    await audit(tx, user, direct ? 'daily_request_approved' : 'daily_request_submitted', 'daily_request', id, { day, kind, target, reason });
+    if (direct) {
+      await notify(tx, employee.id, 'daily-request:' + id, 'Target harian disesuaikan',
+        day + ' · ' + target + ' video. Lihat Pengajuan untuk detail.', 'pengajuan', now);
+    } else {
+      for (const owner of await tx.all("SELECT id FROM users WHERE role='owner'")) {
+        await notify(tx, owner.id, 'daily-request-pending:' + id + ':' + owner.id, 'Pengajuan menunggu tinjauan', requestLabels[kind] + ' · ' + day, 'pengajuan', now);
+      }
+    }
+    return { id };
+  });
+}
+
+export async function decideDailyRequest(db, user, id, data, now = Date.now()) {
+  requireValue(user.role === 'owner', 'Hanya owner yang dapat meninjau pengajuan.', 403);
+  const { status } = data;
+  const response = clean(data.response);
+  requireValue(status === 'approved' || (status === 'rejected' && response), 'Isi alasan jika pengajuan ditolak.');
+  return db.transaction(async tx => {
+    const request = await tx.get('SELECT * FROM daily_requests WHERE id=?', id);
+    requireValue(request?.status === 'pending', 'Pengajuan sudah ditangani atau tidak ditemukan.', 409);
+    await tx.run('UPDATE daily_requests SET status=?,response=?,reviewed_at=?,reviewer_id=? WHERE id=?',
+      status, response || null, now, user.id, id);
+    await audit(tx, user, 'daily_request_' + status, 'daily_request', id, { response });
+    await notify(tx, request.user_id, 'daily-request:' + id,
+      requestLabels[request.kind] + (status === 'approved' ? ' disetujui' : ' ditolak'),
+      request.day + ' · Lihat Pengajuan untuk detail.', 'pengajuan', now);
     return { id };
   });
 }
