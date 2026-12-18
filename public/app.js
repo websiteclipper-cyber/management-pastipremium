@@ -27,6 +27,7 @@ let clockDelta = 0;
 let toastTimer;
 let activeSubmit;
 let worker;
+let emailLink;
 
 const role = () => session.user.role;
 const owner = () => role() === 'owner';
@@ -107,12 +108,14 @@ function loginScreen() {
           <button class="button primary auth-submit" type="submit">${setup ? 'Buat akun dan masuk' : 'Masuk'} ${icon('arrow-right')}</button>
           <p role="alert" class="form-error" hidden></p>
         </form>
-        ${!setup && !session.demo ? `<button class="text-link recovery-link" type="button" data-act="recover-password">Lupa password?</button>` : ''}
+        ${!setup && !session.demo ? `<button class="text-link recovery-link" type="button" data-act="forgot-password">Lupa password?</button>` : ''}
         ${session.demo ? `<div class="demo-choices"><span>Coba dengan data demo</span>
           ${button('Sebagai owner','squares-four','demo-owner','secondary')}
           ${button('Sebagai karyawan','identification-card','demo-employee','secondary')}</div>` : ''}
       </div>
-      <footer>${icon('shield-check')} Akses internal tim</footer>
+      <footer>${icon('shield-check')} Akses internal tim
+        <a href="/tentang.html">Tentang</a><a href="/privasi.html">Privasi</a><a href="/ketentuan.html">Ketentuan</a>
+      </footer>
     </section>
     <aside class="auth-art"><div class="auth-ring"></div><div class="auth-art-copy"><span class="brand-mark">${icon('check-square-offset')}</span>
       <h2>Kerja tercatat.<br>Tim lebih rapi.</h2><p>Absensi, target video, dan insentif dalam satu tempat.</p></div></aside>
@@ -201,10 +204,44 @@ function modal(title, description, form, fields, label, { meta = '', warning = f
 const area = (label, name, props = '') => `<label>${label}<textarea name="${name}" rows="3" maxlength="300" ${props}></textarea></label>`;
 const input = (label, name, type, value = '', props = '') => `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}" ${props}></label>`;
 
+const newPasswordFields = () =>
+  input('Password baru','password','password','','required minlength="10" maxlength="128" autocomplete="new-password"')
+  + input('Ulangi password baru','confirm','password','','required minlength="10" maxlength="128" autocomplete="new-password"');
+
+function readEmailLink() {
+  const match = location.hash.match(/^#(verify-recovery-email|reset-email-password)=([a-f0-9]{64})$/);
+  if (!match) return false;
+  emailLink = { action: match[1], token: match[2] };
+  history.replaceState(null,'',location.pathname + location.search);
+  return true;
+}
+
+function openEmailLink() {
+  if (!emailLink || !session.recoveryEmailAvailable) return;
+  if (emailLink.action === 'verify-recovery-email') {
+    modal('Verifikasi email pemulihan','Konfirmasi untuk mengaktifkan alamat ini sebagai email pemulihan owner.',
+      'verify-recovery-email','','Aktifkan email');
+  } else {
+    modal('Buat password baru','Isi password baru untuk akun owner PastiPremium.',
+      'reset-email-password',newPasswordFields(),'Reset password owner');
+  }
+}
+
+function finishPasswordReset(username) {
+  session.user = null;
+  resetContext();
+  dialog.close();
+  render();
+  shell.querySelector('[name="username"]').value = username;
+  shell.querySelector('[name="password"]').focus();
+  say('Password berhasil direset. Silakan masuk dengan password baru.');
+}
+
 function openProfile() {
   dialog.innerHTML = `<div class="modal-head"><div><h2 id="modal-title">Akun saya</h2><p>@${escape(session.user.username)}</p></div>
     <button type="button" class="icon-button" aria-label="Tutup" data-act="close">${icon('x')}</button></div>
     <div class="modal-form profile-actions">${button('Ganti password','key','password','secondary')}
+    ${owner() && session.recoveryEmailAvailable ? button('Email pemulihan','envelope','recovery-email','secondary') : ''}
     ${owner() && !session.demo ? button('Buat kode pemulihan','key','recovery-code','secondary') : ''}
     ${button('Pengaturan notifikasi','bell','notifications','secondary')}${button('Keluar','sign-out','logout','secondary')}</div>`;
   dialog.setAttribute('aria-labelledby','modal-title');
@@ -313,11 +350,26 @@ const actions = {
   password: () => modal('Ganti password','Gunakan minimal 10 karakter.','password',
     input('Password sekarang','current','password','','required autocomplete="current-password"')
     + input('Password baru','password','password','','required minlength="10" autocomplete="new-password"'),'Simpan password'),
+  'forgot-password': () => {
+    if (!session.recoveryEmailAvailable) return actions['recover-password']();
+    modal('Lupa password','Masukkan email pemulihan owner. Karyawan bisa menghubungi owner untuk reset password.',
+      'request-email-reset',input('Email pemulihan','email','email','','required maxlength="254" autocomplete="email"')
+      + '<div><button class="text-link" type="button" data-act="recover-password">Pakai kode cadangan</button></div>',
+      'Kirim tautan reset');
+  },
+  'recovery-email': async () => {
+    const { email, pending } = await api('/recovery-email');
+    const description = (email ? 'Email aktif · ' + escape(email) + '. ' : 'Belum ada email aktif. ')
+      + (pending ? 'Menunggu verifikasi · ' + escape(pending) + '.' : 'Buka tautan verifikasi untuk mengaktifkan email.');
+    modal('Email pemulihan',description,'recovery-email',
+      input('Alamat email','email','email',pending || email,'required maxlength="254" autocomplete="email"')
+      + input('Password sekarang','current','password','','required maxlength="128" autocomplete="current-password"'),
+      'Kirim verifikasi');
+  },
   'recover-password': () => modal('Reset password','Owner dapat memakai kode pemulihan. Karyawan yang lupa password dapat menghubungi owner.','recover-password',
     input('Username owner','username','text','','required autocomplete="username" autocapitalize="none" maxlength="40"')
     + input('Kode pemulihan','code','password','','required autocomplete="off" maxlength="64"')
-    + input('Password baru','password','password','','required minlength="10" maxlength="128" autocomplete="new-password"')
-    + input('Ulangi password baru','confirm','password','','required minlength="10" maxlength="128" autocomplete="new-password"'),
+    + newPasswordFields(),
     'Reset password owner'),
   'recovery-code': () => modal('Buat kode pemulihan','Simpan kode untuk berjaga-jaga jika lupa password. Kode berlaku 30 hari dan menggantikan kode sebelumnya.','recovery-code',
     input('Password sekarang','current','password','','required autocomplete="current-password" maxlength="128"'),'Buat kode'),
@@ -448,10 +500,30 @@ const forms = {
     const { username, code, password, confirm } = Object.fromEntries(fields);
     if (password !== confirm) throw new Error('Ulangi password baru dengan benar.');
     await api('/recover-password',{ username, code, password });
+    finishPasswordReset(username.trim());
+  },
+  'request-email-reset': async fields => {
+    await api('/request-email-reset',{email:trim('email',fields)});
     dialog.close();
-    shell.querySelector('[name="username"]').value = username.trim();
-    shell.querySelector('[name="password"]').focus();
-    say('Password berhasil direset. Silakan masuk dengan password baru.');
+    say('Jika email terdaftar, tautan reset akan dikirim. Periksa juga folder spam.');
+  },
+  'recovery-email': async fields => {
+    await api('/recovery-email',Object.fromEntries(fields));
+    dialog.close();
+    say('Tautan verifikasi dikirim. Buka email untuk mengaktifkannya.');
+  },
+  'verify-recovery-email': async () => {
+    await api('/verify-recovery-email',{token:emailLink?.token});
+    emailLink = null;
+    dialog.close();
+    say('Email pemulihan berhasil diaktifkan.');
+  },
+  'reset-email-password': async fields => {
+    const { password, confirm } = Object.fromEntries(fields);
+    if (password !== confirm) throw new Error('Ulangi password baru dengan benar.');
+    const { username } = await api('/reset-email-password',{token:emailLink?.token,password});
+    emailLink = null;
+    finishPasswordReset(username);
   },
   'recovery-code': async fields => {
     const { code } = await api('/recovery-code',Object.fromEntries(fields));
@@ -564,6 +636,10 @@ document.addEventListener('change', event => {
 });
 
 window.addEventListener('hashchange', () => {
+  if (readEmailLink()) {
+    if (session) openEmailLink();
+    return;
+  }
   if (!session?.user) return;
   inbox = false;
   drawer = false;
@@ -596,6 +672,7 @@ setInterval(() => {
 },30_000);
 
 async function boot() {
+  readEmailLink();
   session = await api('/session');
   if ('serviceWorker' in navigator) worker = navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready);
   if (worker) worker.catch(() => {});
@@ -606,6 +683,7 @@ async function boot() {
   } else if (session.user) {
     await refresh();
   } else render();
+  openEmailLink();
 }
 
 boot().catch(error => { shell.innerHTML = `<div class="loading" role="alert">${escape(error.message)}</div>`; });

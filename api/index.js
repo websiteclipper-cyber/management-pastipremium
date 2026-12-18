@@ -1,4 +1,6 @@
+import { waitUntil } from '@vercel/functions';
 import { createApp } from '../src/server.js';
+import { gmailRecoveryMailer } from '../src/recovery-email.js';
 
 function configuredApp(env) {
   const extraOrigins = [env.VERCEL_URL, env.VERCEL_BRANCH_URL, env.VERCEL_PROJECT_PRODUCTION_URL]
@@ -9,6 +11,10 @@ function configuredApp(env) {
     extraOrigins,
     setupToken: env.SETUP_TOKEN,
     cronSecret: env.CRON_SECRET,
+    recoveryMailer: gmailRecoveryMailer(env),
+    recoveryOrigin: env.RECOVERY_EMAIL_ORIGIN || (env.VERCEL_PROJECT_PRODUCTION_URL
+      ? 'https://' + env.VERCEL_PROJECT_PRODUCTION_URL : env.PUBLIC_ORIGIN),
+    defer: waitUntil,
     hosted: true,
     runJobs: false,
   });

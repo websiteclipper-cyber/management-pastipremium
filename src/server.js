@@ -8,6 +8,7 @@ import { files } from './static-assets.js';
 import { openPostgres } from './database.js';
 import { openStore, initializeStore, getSetting, setSetting, passwordHash, checkPassword, seedDemo, audit } from './store.js';
 import { scheduleReminders, validSubscription, deliverPush } from './reminders.js';
+import { emailRecovery, gmailRecoveryMailer, invalidateOwnerRecovery, ownerRecoveryKey } from './recovery-email.js';
 import {
   RequestError, requireValue, clean, integer, appState, attendanceAction, submitLinks, resubmit,
   reviewVideos, addBlocker, resolveBlocker, requestCorrection, decideCorrection, recordPayment, findUserEmployee,
@@ -21,7 +22,6 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const publicUser = ({ id, name, username, role }) => ({ id, name, username, role });
 const compare = (first, second) => timingSafeEqual(Buffer.from(hash(first)), Buffer.from(hash(second)));
 const usernamePattern = /^[a-z0-9][a-z0-9._-]{2,39}$/;
-const ownerRecoveryKey = 'owner_password_recovery';
 
 function baseHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -84,7 +84,8 @@ function settingsData(data) {
 
 export async function createApp(options = {}) {
   const { demo = false, database = ':memory:', databaseUrl, setupToken = '', origin = '', extraOrigins = [],
-    runJobs = true, hosted = false, cronSecret = '' } = options;
+    runJobs = true, hosted = false, cronSecret = '', recoveryMailer = null, recoveryOrigin = origin,
+    defer = promise => { void promise; } } = options;
   const db = options.db ?? (databaseUrl ? openPostgres(databaseUrl) : openStore(database));
   try {
     await initializeStore(db);
@@ -99,6 +100,8 @@ export async function createApp(options = {}) {
     const url = new URL(value);
     return [url.host, url.origin];
   }));
+  const recovery = !demo && recoveryMailer && [...allowedOrigins.values()].includes(recoveryOrigin)
+    && (!hosted || recoveryOrigin.startsWith('https://')) ? emailRecovery(db, recoveryMailer, recoveryOrigin) : null;
   const cookieName = demo ? 'rk_demo_session' : 'rk_session';
   const cookiePattern = new RegExp('(?:^|;\\s*)' + cookieName + '=([0-9a-f]{64})(?:;|$)');
 
@@ -115,12 +118,12 @@ export async function createApp(options = {}) {
     return { user };
   }
 
-  async function limit(key) {
+  async function limit(key, max = 30) {
     const now = Date.now();
     await db.transaction(async tx => {
       await tx.run('DELETE FROM login_attempts WHERE expires<=?', now);
       const attempt = await tx.get('SELECT count FROM login_attempts WHERE key=?', key);
-      requireValue(!attempt || attempt.count < 30, 'Terlalu banyak percobaan. Coba lagi beberapa menit.', 429);
+      requireValue(!attempt || attempt.count < max, 'Terlalu banyak percobaan. Coba lagi beberapa menit.', 429);
       await tx.run(`
         INSERT INTO login_attempts(key,count,expires) VALUES (?,1,?)
         ON CONFLICT(key) DO UPDATE SET count=login_attempts.count+1
@@ -170,9 +173,25 @@ export async function createApp(options = {}) {
       if (method === 'GET' && path === '/api/session') {
         return json(res, await db.read(async tx => ({
           user: user ? publicUser(user) : null, needsSetup: !await usersPresent(tx), setupToken: Boolean(setupToken), demo,
+          recoveryEmailAvailable: Boolean(recovery),
           name: (await getSetting(tx, 'business')).name,
           pushKey: demo ? null : (await getSetting(tx, 'vapid')).publicKey,
         })));
+      }
+      if (method === 'POST' && ['/api/request-email-reset','/api/verify-recovery-email','/api/reset-email-password'].includes(path)) {
+        requireValue(recovery, 'Pemulihan lewat email belum tersedia.', 503);
+        await limit(hash(path + ':' + clientIp), 10);
+        const data = await body(req);
+        if (path === '/api/request-email-reset') {
+          defer(recovery.request(data.email).catch(() => console.error('Pengiriman email reset gagal.')));
+          return json(res, { ok: true }, 202);
+        }
+        if (path === '/api/verify-recovery-email') {
+          await recovery.verify(data.token);
+          return json(res, { ok: true });
+        }
+        validatePassword(data.password);
+        return json(res, { username: await recovery.reset(data.token, data.password) });
       }
       if (method === 'POST' && ['/api/login', '/api/setup', '/api/demo', '/api/recover-password'].includes(path)) {
         const key = hash(path === '/api/recover-password' ? 'recovery:' + clientIp : clientIp);
@@ -193,7 +212,7 @@ export async function createApp(options = {}) {
             'Username atau kode pemulihan tidak valid.', 403);
             await tx.run('UPDATE users SET password=? WHERE id=?', passwordHash(data.password), account.id);
             await tx.run('DELETE FROM sessions WHERE user_id=?', account.id);
-            await setSetting(tx, ownerRecoveryKey, null);
+            await invalidateOwnerRecovery(tx, account.id);
             await audit(tx, account, 'recover_password', 'user', account.id, {});
           });
           return json(res, { ok: true });
@@ -239,6 +258,10 @@ export async function createApp(options = {}) {
       }
       requireValue(user, 'Silakan masuk kembali.', 401);
       if (method === 'GET' && path === '/api/state') return json(res, await appState(db, user, url.searchParams));
+      if (method === 'GET' && path === '/api/recovery-email') {
+        requireValue(recovery && user.role === 'owner', 'Akses ditolak.', 403);
+        return json(res, await recovery.status(user.id));
+      }
       requireValue(method === 'POST', 'Endpoint tidak ditemukan.', 404);
       const data = await body(req);
       if (path === '/api/logout') {
@@ -254,8 +277,14 @@ export async function createApp(options = {}) {
             'Password sekarang tidak cocok.', 403);
           await tx.run('UPDATE users SET password=? WHERE id=?', passwordHash(data.password), user.id);
           await tx.run('DELETE FROM sessions WHERE user_id=? AND token<>?', user.id, oldToken);
-          if (user.role === 'owner') await setSetting(tx, ownerRecoveryKey, null);
+          if (user.role === 'owner') await invalidateOwnerRecovery(tx, user.id);
         });
+        return json(res, { ok: true });
+      }
+      if (path === '/api/recovery-email') {
+        requireValue(recovery && user.role === 'owner', 'Akses ditolak.', 403);
+        await limit(hash('register-recovery-email:' + clientIp), 10);
+        await recovery.register(user, oldToken, data);
         return json(res, { ok: true });
       }
       if (path === '/api/recovery-code') {
@@ -376,6 +405,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const origin = process.env.PUBLIC_ORIGIN || '';
   const setupToken = process.env.SETUP_TOKEN || '';
   const databaseUrl = demo ? undefined : process.env.DATABASE_URL;
-  const { server } = await createApp({ demo, database, databaseUrl, origin, setupToken, cronSecret: process.env.CRON_SECRET });
+  const { server } = await createApp({ demo, database, databaseUrl, origin, setupToken, cronSecret: process.env.CRON_SECRET,
+    recoveryMailer: gmailRecoveryMailer(process.env), recoveryOrigin: process.env.RECOVERY_EMAIL_ORIGIN || origin });
   server.listen(port, host, () => console.log((demo ? 'Ruang Kerja demo' : 'Ruang Kerja') + ' tersedia di http://' + host + ':' + port));
 }

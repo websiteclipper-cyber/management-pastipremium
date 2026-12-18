@@ -48,7 +48,21 @@ Produksi memakai Vercel Cron setiap menit untuk mengecek pengingat. Jadwal ini m
 
 ### Pemulihan password owner
 
-Owner yang masih bisa masuk dapat membuat kode dari menu **Akun saya → Buat kode pemulihan** dengan mengisi password saat ini. Kode berlaku 30 hari, bisa dipakai sekali, dan diganti saat owner membuat kode baru atau mengganti password. Gunakan menu **Lupa password?** di halaman login untuk mengisi kode dan menentukan password baru. Reset mengakhiri sesi owner yang lama. Karyawan meminta reset dari menu **Karyawan** milik owner.
+Owner mendaftarkan alamat email dari **Akun saya → Email pemulihan**, dengan memasukkan password saat ini. Buka tautan di email dan klik **Aktifkan email**. Alamat sebelumnya tetap aktif sampai alamat baru berhasil diverifikasi. Setelah aktif, menu **Lupa password?** mengirim tautan untuk mengisi password baru. Tautan hanya berlaku 30 menit dan bisa dipakai sekali. Reset mengakhiri sesi owner yang lama. Login sehari-hari tetap memakai username.
+
+Untuk mengaktifkan pengiriman, aktifkan Gmail API di Google Cloud dan buat klien OAuth. Otorisasi hanya scope `https://www.googleapis.com/auth/gmail.send` melalui akun Gmail pengirim dan ambil refresh token dengan akses offline. Supaya pengiriman produksi berlanjut, gunakan aplikasi OAuth internal jika tersedia, atau selesaikan persyaratan publikasi Google untuk aplikasi eksternal. Refresh token aplikasi eksternal dalam mode **Testing** dengan scope Gmail ini berlaku tujuh hari. [Panduan otorisasi Google](https://developers.google.com/identity/protocols/oauth2/web-server) · [Masa berlaku token OAuth](https://developers.google.com/identity/protocols/oauth2#expiration)
+
+Simpan variabel berikut di pengaturan produksi Vercel atau di konfigurasi server. Simpan secret dan refresh token sebagai kredensial privat server.
+
+| Variabel | Penggunaan |
+|---|---|
+| `GMAIL_CLIENT_ID` | Client ID OAuth Google Cloud |
+| `GMAIL_CLIENT_SECRET` | Client secret OAuth dari klien yang sama |
+| `GMAIL_REFRESH_TOKEN` | Refresh token dari akun Gmail yang memberi izin mengirim |
+| `GMAIL_SENDER_EMAIL` | Alamat Gmail pengirim yang mengotorisasi aplikasi |
+| `RECOVERY_EMAIL_ORIGIN` | Alamat HTTPS resmi aplikasi, tanpa garis miring di akhir. Harus cocok dengan `PUBLIC_ORIGIN` atau alamat tepercaya yang disediakan Vercel. Secara default memakai domain produksi Vercel atau `PUBLIC_ORIGIN`. |
+
+Kode sekali pakai tetap tersedia di **Akun saya → Buat kode pemulihan**. Kode cadangan berlaku 30 hari dan diganti saat owner membuat kode baru atau mengganti password. Gunakan **Pakai kode cadangan** dari menu **Lupa password?**. Karyawan meminta reset dari menu **Karyawan** milik owner.
 
 Jika owner terkunci tanpa kode cadangan, administrator yang sudah mempunyai akses SQL ke proyek Supabase dapat membuat kode darurat 30 menit dari SQL Editor. Salin hasilnya langsung ke formulir pemulihan. Jangan simpan kode di repo atau membagikannya.
 

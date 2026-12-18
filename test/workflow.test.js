@@ -13,6 +13,7 @@ import {
   addDailyRequest, decideDailyRequest,
 } from '../src/operations.js';
 import { deliverPush, scheduleReminders, validSubscription } from '../src/reminders.js';
+import { gmailRecoveryMailer } from '../src/recovery-email.js';
 import { attendanceEntries, attendanceView, dailyPlan, dailyRequestsView } from '../public/views.js';
 import vercelHandler from '../api/index.js';
 
@@ -271,7 +272,112 @@ for (const [name, open] of backends) {
     assert.equal((await post('/login',{username:'owner',password:'Testing123456'})).status,401);
     assert.equal((await post('/login',{username:'owner',password:'NewTesting654321'})).status,200);
   });
+
+  test(`recovers the owner by verified email with expiring, one-time links (${name})`, async t => {
+    const db = await open();
+    const messages = [];
+    const deferred = [];
+    const origin = 'https://tim.example';
+    const {server} = await createApp({db,origin,setupToken:'setup-email-uji',runJobs:false,
+      recoveryMailer: async message => { messages.push(message); }, defer: promise => deferred.push(promise)});
+    t.after(async () => {
+      await new Promise(resolve => server.close(resolve));
+      await db.close();
+    });
+    await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+    const base = 'http://127.0.0.1:' + server.address().port;
+    const post = (path, body, cookie, origin = base) => fetch(base + '/api/' + path,{
+      method:'POST',headers:{'Content-Type':'application/json',Origin:origin,...(cookie ? {Cookie:cookie} : {})},
+      body:JSON.stringify(body),
+    });
+    const current = 'OriginalTesting123';
+    const email = 'owner@example.com';
+    const setup = await post('setup',{name:'Owner Uji',username:'owner',password:current,token:'setup-email-uji'});
+    const cookie = setup.headers.get('set-cookie').split(';')[0];
+    const request = async address => {
+      const response = await post('request-email-reset',{email:address});
+      assert.equal(response.status,202);
+      await Promise.all(deferred.splice(0));
+      return response.json();
+    };
+    const extract = kind => {
+      const {to,text} = messages.at(-1);
+      assert.equal(to,email);
+      const link = new URL(text.split('\n')[2]);
+      assert.equal(link.origin,origin);
+      assert.equal(link.search,'');
+      assert.ok(link.hash.startsWith('#' + kind + '='));
+      return link.hash.split('=')[1];
+    };
+    const reset = token => post('reset-email-password',{token,password:'UpdatedTesting123'});
+    assert.equal((await post('recovery-email',{email,current})).status,401);
+    assert.equal((await post('recovery-email',{email,current:'wrong'},cookie)).status,403);
+    assert.equal((await post('recovery-email',{email,current},cookie)).status,200);
+    const verify = extract('verify-recovery-email');
+    const generic = await request(email);
+    assert.equal(messages.length,1);
+    assert.equal((await reset(verify)).status,403);
+    assert.equal((await post('verify-recovery-email',{token:verify})).status,200);
+    assert.equal((await post('verify-recovery-email',{token:verify})).status,403);
+    assert.deepEqual(await request('wrong@example.com'),generic);
+    assert.equal(messages.length,1);
+    const backup = await post('recovery-code',{current},cookie);
+    const {code} = await backup.json();
+    assert.deepEqual(await request('OWNER@EXAMPLE.COM'),generic);
+    const token = extract('reset-email-password');
+    await request(email);
+    assert.equal(messages.length,2);
+    const saved = await getSetting(db,'owner_email_recovery');
+    assert.notEqual(saved.reset.digest,token);
+    await setSetting(db,'owner_email_recovery',{...saved,reset:{...saved.reset,expires:Date.now()-1}});
+    assert.equal((await reset(token)).status,403);
+    await setSetting(db,'owner_email_recovery',saved);
+    assert.equal((await post('reset-email-password',{token,password:'UpdatedTesting123'},null,'https://wrong.example')).status,403);
+    const results = await Promise.all([reset(token),reset(token)]);
+    assert.deepEqual(results.map(r => r.status).sort(),[200,403]);
+    assert.equal(results.find(r => r.ok).headers.get('set-cookie'),null);
+    assert.equal((await fetch(base + '/api/state',{headers:{Cookie:cookie}})).status,401);
+    assert.equal((await post('recover-password',{code,username:'owner',password:'AnotherTesting123'})).status,403);
+    assert.equal((await post('login',{username:'owner',password:'UpdatedTesting123'})).status,200);
+    assert.equal((await getSetting(db,'owner_email_recovery')).email,email);
+  });
 }
+
+test('uses the Gmail OAuth grant to send a plain-text recovery link', async () => {
+  const env = {
+    GMAIL_CLIENT_ID: 'client-uji', GMAIL_CLIENT_SECRET: 'secret-uji',
+    GMAIL_REFRESH_TOKEN: 'refresh-uji', GMAIL_SENDER_EMAIL: 'pengirim@example.com',
+  };
+  const calls = [];
+  const send = gmailRecoveryMailer(env, async (url, options) => {
+    calls.push({ url, options });
+    return url === 'https://oauth2.googleapis.com/token'
+      ? Response.json({access_token:'access-uji'})
+      : Response.json({id:'pesan-uji'});
+  });
+  assert.equal(gmailRecoveryMailer({}),null);
+  assert.equal(gmailRecoveryMailer({...env,GMAIL_SENDER_EMAIL:'test@example.com\r\nCc: other@example.com'}),null);
+  const to = 'owner+recovery@example.com';
+  const subject = 'Verifikasi akun – PastiPremium';
+  const text = 'Buka tautan berikut:\n\nhttps://tim.example/#verify-recovery-email=kode-uji';
+  await assert.rejects(() => send({to:to+', other@example.com',subject,text}),/Alamat email/);
+  assert.equal(calls.length,0);
+  await send({to,subject,text});
+  assert.deepEqual(calls.map(call => call.url),[
+    'https://oauth2.googleapis.com/token','https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+  ]);
+  assert.deepEqual(Object.fromEntries(calls[0].options.body),{
+    client_id:env.GMAIL_CLIENT_ID, client_secret:env.GMAIL_CLIENT_SECRET,
+    refresh_token:env.GMAIL_REFRESH_TOKEN, grant_type:'refresh_token',
+  });
+  assert.equal(calls[1].options.headers.authorization,'Bearer access-uji');
+  const {raw} = JSON.parse(calls[1].options.body);
+  const [headers, encodedBody] = Buffer.from(raw,'base64url').toString().split('\r\n\r\n');
+  assert.match(headers,/From: PastiPremium <pengirim@example\.com>/);
+  assert.ok(headers.includes('To: ' + to));
+  assert.ok(headers.includes('Subject: =?UTF-8?B?' + Buffer.from(subject).toString('base64') + '?='));
+  assert.equal(Buffer.from(encodedBody,'base64').toString(),text.replace(/\n/g,'\r\n'));
+});
 
 test('the Vercel export responds with a setup error when DATABASE_URL is absent', async t => {
   const previous = process.env.DATABASE_URL;
