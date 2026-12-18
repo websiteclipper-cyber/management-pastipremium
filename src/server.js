@@ -193,7 +193,7 @@ export async function createApp(options = {}) {
             'Username atau kode pemulihan tidak valid.', 403);
             await tx.run('UPDATE users SET password=? WHERE id=?', passwordHash(data.password), account.id);
             await tx.run('DELETE FROM sessions WHERE user_id=?', account.id);
-            await tx.run('DELETE FROM settings WHERE key=?', ownerRecoveryKey);
+            await setSetting(tx, ownerRecoveryKey, null);
             await audit(tx, account, 'recover_password', 'user', account.id, {});
           });
           return json(res, { ok: true });
@@ -254,7 +254,7 @@ export async function createApp(options = {}) {
             'Password sekarang tidak cocok.', 403);
           await tx.run('UPDATE users SET password=? WHERE id=?', passwordHash(data.password), user.id);
           await tx.run('DELETE FROM sessions WHERE user_id=? AND token<>?', user.id, oldToken);
-          if (user.role === 'owner') await tx.run('DELETE FROM settings WHERE key=?', ownerRecoveryKey);
+          if (user.role === 'owner') await setSetting(tx, ownerRecoveryKey, null);
         });
         return json(res, { ok: true });
       }

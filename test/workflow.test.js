@@ -265,6 +265,7 @@ for (const [name, open] of backends) {
     await setSetting(db,'owner_password_recovery',recovery);
     const responses = await Promise.all([recover(code),recover(code)]);
     assert.deepEqual(responses.map(r => r.status).sort(),[200,403]);
+    assert.equal(await getSetting(db,'owner_password_recovery'),null);
     assert.equal(responses.find(r => r.ok).headers.get('set-cookie'),null);
     assert.equal((await fetch(base + '/api/state',{headers:{Cookie:ownerCookie}})).status,401);
     assert.equal((await post('/login',{username:'owner',password:'Testing123456'})).status,401);
