@@ -28,7 +28,28 @@ Buka [setup owner](http://127.0.0.1:4318/) pada komputer server. Buat akun owner
 - Pemeriksaan otomatis mencakup format URL serta duplikat yang bisa dikenali. Owner tetap mengecek apakah video bisa dibuka, berasal dari akun penugasan, dan sesuai brief. Link pendek dari platform yang tidak bisa diidentifikasi perlu diperiksa saat review.
 - Status Dibayar dicatat setelah pembayaran oleh owner. Aplikasi menyimpan rincian video untuk setiap catatan pembayaran.
 
-## Akses dari perangkat tim
+## Vercel dan Supabase
+
+1. Terapkan [migrasi PostgreSQL](supabase/migrations/20261217080453_ruang_kerja.sql) sekali pada proyek Supabase. Migrasi membuat skema privat `ruang_kerja` untuk akses dari server. Skema ini tetap di luar daftar **Exposed schemas** pada Data API.
+2. Dari **Connect** di Supabase, ambil URI **Transaction pooler** dan gunakan untuk `DATABASE_URL` di pengaturan proyek Vercel. URI dan kode rahasia disimpan sebagai environment variables pada server. Lihat [panduan koneksi Supabase](https://supabase.com/docs/guides/database/connecting-to-postgres#shared-pooler-transaction-mode).
+3. Siapkan environment variables produksi di bawah, lalu deploy dari cabang yang terhubung. Konfigurasi memilih preset **Other**, menjalankan `npm run build` untuk tampilan, dan mendaftarkan API sebagai fungsi Node.js.
+4. Buka domain produksi dan gunakan `SETUP_TOKEN` untuk membuat akun owner pertama. Coba login karyawan, check-in, setor video, review, catat insentif, dan aktifkan pengingat di satu HP sebelum mengundang tim.
+
+| Variabel | Penggunaan |
+|---|---|
+| `DATABASE_URL` | URI PostgreSQL dari Supabase, termasuk nama pengguna dan password database |
+| `SETUP_TOKEN` | Kode acak rahasia satu kali untuk setup owner. Setelah akun dibuat, kode bisa dikeluarkan dari konfigurasi berikutnya. |
+| `CRON_SECRET` | Kode acak lain dengan minimal 16 karakter untuk mengautentikasi pengingat terjadwal |
+| `PUBLIC_ORIGIN` | Alamat HTTPS yang digunakan tim, tanpa garis miring di akhir. Opsional jika domain sudah dikenali dari environment variables sistem Vercel. |
+| `VAPID_SUBJECT` | Email kontak pengelola Web Push, misalnya `mailto:admin@domain-bisnis.id` |
+
+Produksi memakai Vercel Cron setiap menit untuk mengecek pengingat. Jadwal ini memerlukan paket Vercel yang mendukung interval tersebut. [Batas Vercel Cron](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
+
+Koneksi ke host database Supabase memverifikasi sertifikat dan nama host menggunakan [Supabase Root 2021 CA](https://supabase.com/docs/guides/platform/ssl-enforcement). Sertifikat publiknya disertakan bersama aplikasi.
+
+Mode lokal dan demo masih memakai SQLite secara default. Database produksi dimulai dari skema kosong. Jika kamu sudah mengisi data kerja sungguhan di SQLite, data itu perlu diekspor dan dipindahkan sebelum memakai versi online.
+
+## Menjalankan di server sendiri
 
 Jalankan proses Node.js terus-menerus di server dengan disk persisten dan akses HTTPS melalui reverse proxy. Simpan cadangan database menggunakan fasilitas backup SQLite atau setelah proses dihentikan secara wajar.
 
@@ -47,4 +68,7 @@ Pastikan reverse proxy meneruskan akses ke proses Node.js dan `PUBLIC_ORIGIN` sa
 
 ```powershell
 npm test
+npm run build
 ```
+
+Tes otomatis menjalankan alur utama terhadap SQLite dan PostgreSQL lokal yang tertanam melalui PGlite. Build frontend menghasilkan aset statis di `dist/`.

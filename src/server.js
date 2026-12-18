@@ -4,8 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { minute, dayLength, workday } from './domain.js';
-import { openStore, getSetting, setSetting, passwordHash, checkPassword, seedDemo, audit, transact } from './store.js';
-import { scheduleReminders, validSubscription, pushWorker } from './reminders.js';
+import { files } from './static-assets.js';
+import { openPostgres } from './database.js';
+import { openStore, initializeStore, getSetting, setSetting, passwordHash, checkPassword, seedDemo, audit } from './store.js';
+import { scheduleReminders, validSubscription, deliverPush } from './reminders.js';
 import {
   RequestError, requireValue, clean, integer, appState, attendanceAction, submitLinks, resubmit,
   reviewVideos, addBlocker, resolveBlocker, requestCorrection, decideCorrection, recordPayment, findUserEmployee,
@@ -14,15 +16,6 @@ import {
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mime = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
   png: 'image/png', webmanifest: 'application/manifest+json', woff2: 'font/woff2' };
-const files = new Map([
-  ['/', 'public/index.html'], ['/index.html', 'public/index.html'],
-  ['/styles.css', 'public/styles.css'], ['/app.js', 'public/app.js'], ['/views.js', 'public/views.js'],
-  ['/sw.js', 'public/sw.js'], ['/manifest.webmanifest', 'public/manifest.webmanifest'],
-  ['/icon-192.png', 'public/icon-192.png'], ['/icon-512.png', 'public/icon-512.png'],
-  ['/icons/style.css', 'node_modules/@phosphor-icons/web/src/regular/style.css'],
-  ['/icons/Phosphor.woff2', 'node_modules/@phosphor-icons/web/src/regular/Phosphor.woff2'],
-  ['/jakarta.woff2', 'node_modules/@fontsource-variable/plus-jakarta-sans/files/plus-jakarta-sans-latin-wght-normal.woff2'],
-]);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const publicUser = ({ id, name, username, role }) => ({ id, name, username, role });
 const compare = (first, second) => timingSafeEqual(Buffer.from(hash(first)), Buffer.from(hash(second)));
@@ -42,6 +35,14 @@ function json(res, data, status = 200) {
 
 async function body(req) {
   requireValue(req.headers['content-type']?.startsWith('application/json'), 'Gunakan data JSON.', 415);
+  requireValue(Number(req.headers['content-length'] || 0) <= 240_000, 'Data kiriman terlalu besar.', 413);
+  let parsed;
+  try { parsed = req.body; } catch { throw new RequestError(400, 'Data kiriman tidak valid.'); }
+  if (parsed !== undefined) {
+    requireValue(parsed && typeof parsed === 'object' && !Array.isArray(parsed), 'Data kiriman tidak valid.');
+    requireValue(Buffer.byteLength(JSON.stringify(parsed)) <= 240_000, 'Data kiriman terlalu besar.', 413);
+    return parsed;
+  }
   let size = 0;
   const chunks = [];
   for await (const chunk of req) {
@@ -79,45 +80,69 @@ function settingsData(data) {
   return { name, minutes: data.minutes, target: data.target, rate: data.rate, days: [...new Set(days)], cutoff };
 }
 
-export function createApp(options = {}) {
-  const { demo = false, database = ':memory:', setupToken = '', origin = '', runJobs = true } = options;
-  const db = openStore(database);
-  if (demo) seedDemo(db);
-  const deliver = pushWorker(db, { demo });
+export async function createApp(options = {}) {
+  const { demo = false, database = ':memory:', databaseUrl, setupToken = '', origin = '', extraOrigins = [],
+    runJobs = true, hosted = false, cronSecret = '' } = options;
+  const db = options.db ?? (databaseUrl ? openPostgres(databaseUrl) : openStore(database));
+  try {
+    await initializeStore(db);
+    if (demo) await seedDemo(db);
+  } catch (error) {
+    if (!options.db) await db.close().catch(() => {});
+    throw error;
+  }
   const dummyHash = passwordHash(randomBytes(20).toString('hex'));
-  const attempts = new Map();
-  const usersPresent = () => Boolean(db.prepare('SELECT id FROM users LIMIT 1').get());
+  const usersPresent = async query => Boolean(await query.get('SELECT id FROM users LIMIT 1'));
+  const allowedOrigins = new Map([origin, ...extraOrigins].filter(Boolean).map(value => {
+    const url = new URL(value);
+    return [url.host, url.origin];
+  }));
   const cookieName = demo ? 'rk_demo_session' : 'rk_session';
   const cookiePattern = new RegExp('(?:^|;\\s*)' + cookieName + '=([0-9a-f]{64})(?:;|$)');
 
-  function logIn(res, user, secure, oldToken) {
+  async function makeSession(tx, user, oldToken) {
     const token = randomBytes(32).toString('hex');
-    if (oldToken) db.prepare('DELETE FROM sessions WHERE token=?').run(oldToken);
-    db.prepare('DELETE FROM sessions WHERE expires<=?').run(Date.now());
-    db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(hash(token), user.id, Date.now() + 14 * dayLength);
+    if (oldToken) await tx.run('DELETE FROM sessions WHERE token=?', oldToken);
+    await tx.run('DELETE FROM sessions WHERE expires<=?', Date.now());
+    await tx.run('INSERT INTO sessions(token,user_id,expires) VALUES(?,?,?)', hash(token), user.id, Date.now() + 14 * dayLength);
+    return { user: publicUser(user), token };
+  }
+
+  function sessionCookie(res, { user, token }, secure) {
     res.setHeader('Set-Cookie', cookieName + '=' + token + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=1209600' + (secure ? '; Secure' : ''));
-    return { user: publicUser(user) };
+    return { user };
   }
 
-  function limit(key) {
+  async function limit(key) {
     const now = Date.now();
-    for (const [entry, current] of attempts) {
-      if (current.until < now) attempts.delete(entry);
-    }
-    const current = attempts.get(key) ?? { count: 0, until: now + 15 * minute };
-    if (current.count >= 30) throw new RequestError(429, 'Terlalu banyak percobaan. Coba lagi beberapa menit.');
-    current.count++;
-    attempts.set(key, current);
+    await db.transaction(async tx => {
+      await tx.run('DELETE FROM login_attempts WHERE expires<=?', now);
+      const attempt = await tx.get('SELECT count FROM login_attempts WHERE key=?', key);
+      requireValue(!attempt || attempt.count < 30, 'Terlalu banyak percobaan. Coba lagi beberapa menit.', 429);
+      await tx.run(`
+        INSERT INTO login_attempts(key,count,expires) VALUES (?,1,?)
+        ON CONFLICT(key) DO UPDATE SET count=login_attempts.count+1
+      `, key, now + 15 * minute);
+    });
   }
 
-  const server = createServer(async (req, res) => {
+  const handler = async (req, res) => {
     baseHeaders(res);
     try {
-      requireValue(origin || /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(req.headers.host || ''),
-        'Alamat server belum dikonfigurasi.', 403);
       const method = req.method;
       const url = new URL(req.url, 'http://localhost');
-      const path = url.pathname;
+      const rewritten = hosted && url.pathname === '/api/index' ? url.searchParams.get('__route') : null;
+      const path = rewritten && /^[\w/-]+$/.test(rewritten) ? '/api/' + rewritten : url.pathname;
+      if (method === 'GET' && path === '/api/cron/reminders') {
+        requireValue(cronSecret.length >= 16, 'Pengingat terjadwal belum dikonfigurasi.', 503);
+        requireValue(compare(String(req.headers.authorization ?? ''), 'Bearer ' + cronSecret), 'Akses ditolak.', 401);
+        await runScheduled();
+        return json(res, { ok: true });
+      }
+      const host = req.headers.host || '';
+      const local = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host);
+      const trusted = allowedOrigins.get(host);
+      requireValue(trusted || (local && !hosted), 'Alamat server belum dikonfigurasi.', 403);
       if (!path.startsWith('/api/')) {
         const file = files.get(path);
         requireValue(file && (method === 'GET' || method === 'HEAD'), 'Halaman tidak ditemukan.', 404);
@@ -130,133 +155,150 @@ export function createApp(options = {}) {
       const supplied = req.headers.cookie?.match(cookiePattern)?.[1];
       const oldToken = supplied ? hash(supplied) : null;
       const user = oldToken
-        ? db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?').get(oldToken, Date.now())
+        ? await db.get('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?', oldToken, Date.now())
         : null;
-      const secure = Boolean(req.socket.encrypted || origin.startsWith('https://'));
+      const secure = Boolean(req.socket?.encrypted || trusted?.startsWith('https://'));
       if (method === 'POST') {
-        const ownOrigin = origin || (secure ? 'https://' : 'http://') + req.headers.host;
+        const ownOrigin = trusted || (secure ? 'https://' : 'http://') + host;
         requireValue(req.headers['sec-fetch-site'] !== 'cross-site' && (!req.headers.origin || req.headers.origin === ownOrigin),
           'Asal permintaan tidak diizinkan.', 403);
       }
       if (method === 'GET' && path === '/api/session') {
-        return json(res, {
-          user: user ? publicUser(user) : null, needsSetup: !usersPresent(), setupToken: Boolean(setupToken), demo,
-          name: getSetting(db, 'business').name, pushKey: demo ? null : getSetting(db, 'vapid').publicKey,
-        });
+        return json(res, await db.read(async tx => ({
+          user: user ? publicUser(user) : null, needsSetup: !await usersPresent(tx), setupToken: Boolean(setupToken), demo,
+          name: (await getSetting(tx, 'business')).name,
+          pushKey: demo ? null : (await getSetting(tx, 'vapid')).publicKey,
+        })));
       }
       if (method === 'POST' && ['/api/login', '/api/setup', '/api/demo'].includes(path)) {
-        const key = req.socket.remoteAddress || 'local';
-        limit(key);
+        const peer = req.socket?.remoteAddress || 'local';
+        const clientIp = hosted ? String(req.headers['x-vercel-forwarded-for'] || peer).split(',')[0].trim() : peer;
+        const key = hash(clientIp);
+        await limit(key);
         const data = await body(req);
         if (path === '/api/demo') {
           requireValue(demo, 'Mode demo tidak aktif.', 404);
           requireValue(data.role === 'employee' || data.role === 'owner', 'Pilih peran demo.');
-          const preview = db.prepare('SELECT * FROM users WHERE username=?').get(data.role === 'owner' ? 'owner' : 'nadia');
-          return json(res, logIn(res, preview, secure, oldToken));
+          const session = await db.transaction(async tx => {
+            const preview = await tx.get('SELECT * FROM users WHERE username=?', data.role === 'owner' ? 'owner' : 'nadia');
+            await tx.run('DELETE FROM login_attempts WHERE key=?', key);
+            return makeSession(tx, preview, oldToken);
+          });
+          return json(res, sessionCookie(res, session, secure));
         }
         if (path === '/api/setup') {
-          requireValue(!usersPresent() && !demo, 'Akun owner sudah dibuat.', 409);
+          requireValue(!demo, 'Akun owner sudah dibuat.', 409);
           requireValue(setupToken ? compare(String(data.token || ''), setupToken)
-            : !origin && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(key),
+            : !hosted && !origin && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer),
           'Setup awal hanya tersedia dari komputer server atau melalui kode setup.', 403);
           const first = account(data);
           const businessName = clean(data.business, 60);
-          const created = transact(db, () => {
-            requireValue(!usersPresent(), 'Akun owner sudah dibuat.', 409);
-            const id = db.prepare("INSERT INTO users(name,username,password,role,joined_day) VALUES(?,?,?,'owner',?)")
-              .run(first.name, first.username, passwordHash(first.password), workday()).lastInsertRowid;
-            if (businessName.length >= 2) setSetting(db, 'business', { ...getSetting(db, 'business'), name: businessName });
-            return db.prepare('SELECT * FROM users WHERE id=?').get(id);
+          const session = await db.transaction(async tx => {
+            requireValue(!await usersPresent(tx), 'Akun owner sudah dibuat.', 409);
+            const id = await tx.insert("INSERT INTO users(name,username,password,role,joined_day) VALUES(?,?,?,'owner',?)",
+              first.name, first.username, passwordHash(first.password), workday());
+            if (businessName.length >= 2) await setSetting(tx, 'business', { ...await getSetting(tx, 'business'), name: businessName });
+            await tx.run('DELETE FROM login_attempts WHERE key=?', key);
+            return makeSession(tx, { id, name: first.name, username: first.username, role: 'owner' }, oldToken);
           });
-          attempts.delete(key);
-          return json(res, logIn(res, created, secure, oldToken), 201);
+          return json(res, sessionCookie(res, session, secure), 201);
         }
         const username = clean(data.username, 40).toLowerCase();
         const password = typeof data.password === 'string' ? data.password.slice(0, 129) : '';
-        const found = db.prepare('SELECT * FROM users WHERE username=?').get(username);
+        const found = await db.get('SELECT * FROM users WHERE username=?', username);
         requireValue(checkPassword(password, found?.password ?? dummyHash) && found, 'Username atau password salah.', 401);
-        attempts.delete(key);
-        return json(res, logIn(res, found, secure, oldToken));
+        const session = await db.transaction(async tx => {
+          const current = await tx.get('SELECT password FROM users WHERE id=?', found.id);
+          requireValue(current?.password === found.password, 'Username atau password salah.', 401);
+          await tx.run('DELETE FROM login_attempts WHERE key=?', key);
+          return makeSession(tx, found, oldToken);
+        });
+        return json(res, sessionCookie(res, session, secure));
       }
       requireValue(user, 'Silakan masuk kembali.', 401);
-      if (method === 'GET' && path === '/api/state') return json(res, appState(db, user, url.searchParams));
+      if (method === 'GET' && path === '/api/state') return json(res, await appState(db, user, url.searchParams));
       requireValue(method === 'POST', 'Endpoint tidak ditemukan.', 404);
       const data = await body(req);
       if (path === '/api/logout') {
-        db.prepare('DELETE FROM sessions WHERE token=?').run(oldToken);
+        await db.run('DELETE FROM sessions WHERE token=?', oldToken);
         res.setHeader('Set-Cookie', cookieName + '=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' + (secure ? '; Secure' : ''));
         return json(res, { ok: true });
       }
       if (path === '/api/password') {
         validatePassword(data.password);
-        requireValue(typeof data.current === 'string' && data.current.length <= 128 && checkPassword(data.current, user.password),
-          'Password sekarang tidak cocok.', 403);
-        transact(db, () => {
-          db.prepare('UPDATE users SET password=? WHERE id=?').run(passwordHash(data.password), user.id);
-          db.prepare('DELETE FROM sessions WHERE user_id=? AND token<>?').run(user.id, oldToken);
+        await db.transaction(async tx => {
+          const current = await tx.get('SELECT password FROM users WHERE id=?', user.id);
+          requireValue(typeof data.current === 'string' && data.current.length <= 128 && checkPassword(data.current, current.password),
+            'Password sekarang tidak cocok.', 403);
+          await tx.run('UPDATE users SET password=? WHERE id=?', passwordHash(data.password), user.id);
+          await tx.run('DELETE FROM sessions WHERE user_id=? AND token<>?', user.id, oldToken);
         });
         return json(res, { ok: true });
       }
       if (path === '/api/notifications/read') {
-        db.prepare('UPDATE notifications SET read_at=? WHERE user_id=? AND read_at IS NULL').run(Date.now(), user.id);
+        await db.run('UPDATE notifications SET read_at=? WHERE user_id=? AND read_at IS NULL', Date.now(), user.id);
         return json(res, { ok: true });
       }
       if (path === '/api/push') {
         requireValue(!demo && validSubscription(data), 'Langganan push dari browser ini tidak dapat digunakan.');
-        db.prepare(`
-          INSERT INTO subscriptions(user_id,endpoint,subscription) VALUES(?,?,?)
-          ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,subscription=excluded.subscription
-        `).run(user.id, data.endpoint, JSON.stringify({ endpoint: data.endpoint, keys: data.keys }));
-        db.prepare(`
-          DELETE FROM push_queue WHERE subscription_id=(SELECT id FROM subscriptions WHERE endpoint=?)
-            AND notification_id IN (SELECT id FROM notifications WHERE user_id<>?)
-        `).run(data.endpoint, user.id);
+        await db.transaction(async tx => {
+          await tx.run(`
+            INSERT INTO subscriptions(user_id,endpoint,subscription) VALUES(?,?,?)
+            ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,subscription=excluded.subscription
+          `, user.id, data.endpoint, JSON.stringify({ endpoint: data.endpoint, keys: data.keys }));
+          await tx.run(`
+            DELETE FROM push_queue WHERE subscription_id=(SELECT id FROM subscriptions WHERE endpoint=?)
+              AND notification_id IN (SELECT id FROM notifications WHERE user_id<>?)
+          `, data.endpoint, user.id);
+        });
         return json(res, { ok: true });
       }
       if (path === '/api/push/remove') {
-        db.prepare('DELETE FROM subscriptions WHERE user_id=? AND endpoint=?').run(user.id, clean(data.endpoint, 1500));
+        await db.run('DELETE FROM subscriptions WHERE user_id=? AND endpoint=?', user.id, clean(data.endpoint, 1500));
         return json(res, { ok: true });
       }
       if (user.role === 'employee') {
-        if (path === '/api/attendance') return json(res, attendanceAction(db, user, data));
-        if (path === '/api/videos') return json(res, submitLinks(db, user, data));
-        if (path === '/api/blockers') return json(res, addBlocker(db, user, data));
-        if (path === '/api/corrections') return json(res, requestCorrection(db, user, data));
+        if (path === '/api/attendance') return json(res, await attendanceAction(db, user, data));
+        if (path === '/api/videos') return json(res, await submitLinks(db, user, data));
+        if (path === '/api/blockers') return json(res, await addBlocker(db, user, data));
+        if (path === '/api/corrections') return json(res, await requestCorrection(db, user, data));
         const revise = path.match(/^\/api\/videos\/(\d+)\/resubmit$/);
-        if (revise) return json(res, resubmit(db, user, Number(revise[1]), data));
+        if (revise) return json(res, await resubmit(db, user, Number(revise[1]), data));
         throw new RequestError(403, 'Akses ini hanya tersedia untuk owner.');
       }
-      if (path === '/api/videos/review') return json(res, reviewVideos(db, user, data));
-      if (path === '/api/payments') return json(res, recordPayment(db, user, data));
+      if (path === '/api/videos/review') return json(res, await reviewVideos(db, user, data));
+      if (path === '/api/payments') return json(res, await recordPayment(db, user, data));
       const blocker = path.match(/^\/api\/blockers\/(\d+)\/resolve$/);
-      if (blocker) return json(res, resolveBlocker(db, user, Number(blocker[1]), data));
+      if (blocker) return json(res, await resolveBlocker(db, user, Number(blocker[1]), data));
       const correction = path.match(/^\/api\/corrections\/(\d+)\/decide$/);
-      if (correction) return json(res, decideCorrection(db, user, Number(correction[1]), data));
+      if (correction) return json(res, await decideCorrection(db, user, Number(correction[1]), data));
       if (path === '/api/settings') {
         const settings = settingsData(data);
-        transact(db, () => {
-          const previous = getSetting(db, 'business');
-          setSetting(db, 'business', settings);
-          audit(db, user, 'settings', 'business', 1, { previous, settings });
+        await db.transaction(async tx => {
+          const previous = await getSetting(tx, 'business');
+          await setSetting(tx, 'business', settings);
+          await audit(tx, user, 'settings', 'business', 1, { previous, settings });
         });
         return json(res, { ok: true });
       }
       if (path === '/api/employees') {
         const employee = account(data);
-        requireValue(!db.prepare('SELECT id FROM users WHERE username=?').get(employee.username), 'Username sudah dipakai.', 409);
-        const id = db.prepare("INSERT INTO users(name,username,password,role,joined_day) VALUES(?,?,?,'employee',?)")
-          .run(employee.name, employee.username, passwordHash(employee.password), workday()).lastInsertRowid;
+        const id = await db.insert(`
+          INSERT INTO users(name,username,password,role,joined_day) VALUES(?,?,?,'employee',?)
+          ON CONFLICT(username) DO NOTHING
+        `, employee.name, employee.username, passwordHash(employee.password), workday());
+        requireValue(id, 'Username sudah dipakai.', 409);
         return json(res, { id }, 201);
       }
       const reset = path.match(/^\/api\/employees\/(\d+)\/password$/);
       if (reset) {
         const id = Number(reset[1]);
         validatePassword(data.password);
-        requireValue(findUserEmployee(db, id), 'Karyawan tidak ditemukan.', 404);
-        transact(db, () => {
-          db.prepare('UPDATE users SET password=? WHERE id=?').run(passwordHash(data.password), id);
-          db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
-          audit(db, user, 'reset_password', 'user', id, {});
+        await db.transaction(async tx => {
+          requireValue(await findUserEmployee(tx, id), 'Karyawan tidak ditemukan.', 404);
+          await tx.run('UPDATE users SET password=? WHERE id=?', passwordHash(data.password), id);
+          await tx.run('DELETE FROM sessions WHERE user_id=?', id);
+          await audit(tx, user, 'reset_password', 'user', id, {});
         });
         return json(res, { ok: true });
       }
@@ -265,23 +307,21 @@ export function createApp(options = {}) {
       if (!error.status) console.error(error);
       if (!res.headersSent && !res.destroyed) json(res, { error: error.status ? error.message : 'Terjadi kesalahan. Coba lagi.' }, error.status || 500);
     }
-  });
+  };
 
-  function runScheduled() {
-    try {
-      scheduleReminders(db);
-      void deliver().catch(error => console.error('Pengingat gagal:', error.message));
-    } catch (error) {
-      console.error('Pengingat gagal:', error.message);
-    }
+  async function runScheduled() {
+    await scheduleReminders(db);
+    if (!demo) await deliverPush(db);
   }
+  const server = createServer(handler);
   if (runJobs) {
-    runScheduled();
-    const timer = setInterval(runScheduled, 30_000);
+    const tick = () => { void runScheduled().catch(error => console.error('Pengingat gagal:', error.message)); };
+    tick();
+    const timer = setInterval(tick, 30_000);
     timer.unref();
     server.once('close', () => clearInterval(timer));
   }
-  return { server, db };
+  return { server, db, handler };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -291,6 +331,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const port = Number(process.env.PORT || (demo ? 4317 : 4318));
   const origin = process.env.PUBLIC_ORIGIN || '';
   const setupToken = process.env.SETUP_TOKEN || '';
-  const { server } = createApp({ demo, database, origin, setupToken });
+  const databaseUrl = demo ? undefined : process.env.DATABASE_URL;
+  const { server } = await createApp({ demo, database, databaseUrl, origin, setupToken, cronSecret: process.env.CRON_SECRET });
   server.listen(port, host, () => console.log((demo ? 'Ruang Kerja demo' : 'Ruang Kerja') + ' tersedia di http://' + host + ':' + port));
 }

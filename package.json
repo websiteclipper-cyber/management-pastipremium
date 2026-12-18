@@ -10,11 +10,16 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "demo": "node src/server.js --demo",
+    "build": "node scripts/build.js",
     "test": "node --test"
   },
   "dependencies": {
     "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
     "@phosphor-icons/web": "^2.1.2",
+    "pg": "^8.23.1",
     "web-push": "^4.0.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3"
   }
 }
