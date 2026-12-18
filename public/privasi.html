@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kebijakan Privasi PastiPremium Management</title>
+  <link rel="icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="info-page">
+    <h1>Kebijakan Privasi PastiPremium Management</h1>
+    <h2>Data yang digunakan aplikasi</h2>
+    <p>Aplikasi menyimpan nama, username, peran, catatan absensi, link konten, insentif, dan pengajuan yang dikirim pengguna. Data digunakan untuk aktivitas operasional tim. Password disimpan dalam bentuk hash. Email pemulihan disimpan untuk akun owner yang mendaftarkannya.</p>
+    <h2>Penggunaan Gmail API</h2>
+    <p>Saat pemulihan lewat email diaktifkan, Google hanya diminta memberi aplikasi izin <code>gmail.send</code> dari akun pengirim yang ditunjuk pengelola. Aplikasi menggunakan izin itu untuk mengirim tautan verifikasi email dan reset password. Aplikasi tidak membaca inbox, kontak, atau riwayat pesan Gmail.</p>
+    <p>OAuth digunakan untuk memperoleh token pengiriman. Kredensial pengirim disimpan di konfigurasi privat server. Saat mengirim email, aplikasi meneruskan alamat penerima dan isi pesan pemulihan ke Gmail. Tautan pemulihan berlaku 30 menit dan kode disimpan sebagai hash di database aplikasi.</p>
+    <p>Penggunaan informasi dari Google API mengikuti <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, termasuk persyaratan Limited Use.</p>
+    <h2>Akses, pencabutan, dan permintaan data</h2>
+    <p>Aplikasi dihosting di Vercel dan menyimpan data di Supabase. Akses data kerja mengikuti peran akun. Pemilik akun pengirim dapat mencabut akses aplikasi melalui pengaturan koneksi akun Google. Untuk pertanyaan privasi atau permintaan akses, koreksi, atau penghapusan data, hubungi <a href="mailto:websiteclipper@gmail.com">websiteclipper@gmail.com</a>.</p>
+    <nav aria-label="Informasi aplikasi">
+      <a href="/tentang.html">Tentang PastiPremium</a>
+      <a href="/ketentuan.html">Ketentuan penggunaan</a>
+      <a href="/">Masuk</a>
+    </nav>
+  </main>
+</body>
+</html>

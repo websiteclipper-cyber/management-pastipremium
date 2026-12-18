@@ -1,5 +1,7 @@
 export const files = new Map([
   ['/', 'public/index.html'], ['/index.html', 'public/index.html'],
+  ['/tentang.html', 'public/tentang.html'], ['/privasi.html', 'public/privasi.html'],
+  ['/ketentuan.html', 'public/ketentuan.html'],
   ['/styles.css', 'public/styles.css'], ['/app.js', 'public/app.js'], ['/views.js', 'public/views.js'],
   ['/sw.js', 'public/sw.js'], ['/manifest.webmanifest', 'public/manifest.webmanifest'],
   ['/icon-192.png', 'public/icon-192.png'], ['/icon-512.png', 'public/icon-512.png'],

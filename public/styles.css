@@ -278,8 +278,14 @@ dialog::backdrop { background: #17352866; }
 .auth-form input { min-height: 42px; }
 .auth-submit { margin-top: 4px; min-height: 43px; }
 .recovery-link { margin-top: 12px; }
-.auth-main footer { color: var(--muted); font-size: 11px; display: flex; align-items: center; gap: 6px; }
+.auth-main footer { color: var(--muted); font-size: 11px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .auth-main footer i { font-size: 14px; }
+.auth-main footer a, .info-page a { text-decoration: underline; color: var(--primary); }
+.info-page { max-width: 760px; margin: auto; padding: clamp(24px, 6vw, 72px) 24px; }
+.info-page h1 { margin: 20px 0 12px; font-size: clamp(26px, 5vw, 38px); }
+.info-page h2 { margin: 26px 0 8px; font-size: 19px; }
+.info-page p { margin: 0 0 14px; line-height: 1.65; }
+.info-page nav { display: flex; gap: 8px 18px; flex-wrap: wrap; margin-top: 32px; }
 .demo-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 18px; }
 .demo-choices > span { grid-column: 1 / -1; font-size: 11px; color: var(--muted); }
 .auth-art { display: grid; align-items: center; border-radius: 24px 0 0 24px; position: relative; isolation: isolate; overflow: hidden; padding: 45px; color: #fff; background: radial-gradient(ellipse at 75% 60%,#356653,transparent 60%), #153e31; }
