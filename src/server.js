@@ -9,6 +9,7 @@ import { openPostgres } from './database.js';
 import { openStore, initializeStore, getSetting, setSetting, passwordHash, checkPassword, seedDemo, audit } from './store.js';
 import { scheduleReminders, validSubscription, deliverPush } from './reminders.js';
 import { emailRecovery, gmailRecoveryMailer, invalidateOwnerRecovery, ownerRecoveryKey } from './recovery-email.js';
+import { resolveTikTokVideoId } from './tiktok-preview.js';
 import {
   RequestError, requireValue, clean, integer, appState, attendanceAction, submitLinks, resubmit,
   reviewVideos, addBlocker, resolveBlocker, requestCorrection, decideCorrection, recordPayment, findActiveEmployee, archiveEmployee,
@@ -27,7 +28,7 @@ function baseHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src https://www.tiktok.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
 }
 
 function json(res, data, status = 200) {
@@ -259,6 +260,15 @@ export async function createApp(options = {}) {
       }
       requireValue(user, 'Silakan masuk kembali.', 401);
       if (method === 'GET' && path === '/api/state') return json(res, await appState(db, user, url.searchParams));
+      const tiktokPreview = method === 'GET' && path.match(/^\/api\/videos\/(\d+)\/tiktok-preview$/);
+      if (tiktokPreview) {
+        requireValue(user.role === 'owner', 'Akses ini hanya tersedia untuk owner.', 403);
+        const id = Number(tiktokPreview[1]);
+        requireValue(integer(id, 1, 2147483647), 'Video tidak ditemukan.', 404);
+        const video = await db.get("SELECT url FROM videos WHERE id=? AND platform='TikTok'", id);
+        requireValue(video, 'Video TikTok tidak ditemukan.', 404);
+        return json(res, { videoId: await resolveTikTokVideoId(video.url) });
+      }
       if (method === 'GET' && path === '/api/recovery-email') {
         requireValue(recovery && user.role === 'owner', 'Akses ditolak.', 403);
         return json(res, await recovery.status(user.id));

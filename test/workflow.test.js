@@ -14,13 +14,40 @@ import {
 } from '../src/operations.js';
 import { deliverPush, scheduleReminders, validSubscription } from '../src/reminders.js';
 import { gmailRecoveryMailer } from '../src/recovery-email.js';
-import { attendanceEntries, attendanceView, dailyPlan, dailyRequestsView, incentiveView } from '../public/views.js';
+import { attendanceEntries, attendanceView, contentView, dailyPlan, dailyRequestsView, incentiveView } from '../public/views.js';
+import { resolveTikTokVideoId } from '../src/tiktok-preview.js';
 import vercelHandler from '../api/index.js';
 
 const employee = { id: 2, name: 'Nadia', username: 'nadia', role: 'employee', joined_day: '2026-12-01' };
 const owner = { id: 1, name: 'Raka', username: 'raka', role: 'owner', joined_day: '2026-12-01' };
 const day = '2026-12-16';
 const start = timestamp(day, '10:00');
+
+test('resolves TikTok short links through supported HTTPS redirects only', async () => {
+  const id = '6718335390845095173';
+  const longLink = 'https://www.tiktok.com/@demo/video/' + id + '?utm_source=share';
+  const shortLink = 'https://vt.tiktok.com/Demo123/';
+  const calls = [];
+  const request = async (url, options) => {
+    calls.push(url);
+    assert.equal(options.redirect,'manual');
+    return new Response(null,{status:302,headers:{location:calls.length === 1 ? 'https://www.tiktok.com/t/Next123/' : longLink}});
+  };
+  assert.equal(await resolveTikTokVideoId(longLink,request),id);
+  assert.deepEqual(calls,[]);
+  assert.equal(await resolveTikTokVideoId(shortLink + '?utm_source=share',request),id);
+  assert.deepEqual(calls,[shortLink,'https://www.tiktok.com/t/Next123/']);
+
+  for (const target of ['https://tiktok.com.example.org/t/Demo123/', 'http://vt.tiktok.com/Next123/', 'https://www.tiktok.com/login']) {
+    const seen = [];
+    assert.equal(await resolveTikTokVideoId(shortLink,async url => {
+      seen.push(url);
+      return new Response(null,{status:301,headers:{location:target}});
+    }),null);
+    assert.deepEqual(seen,[shortLink]);
+  }
+  assert.equal(await resolveTikTokVideoId(shortLink,async () => new Response(null,{status:302,headers:{location:shortLink}})),null);
+});
 
 const migrationDir = new URL('../supabase/migrations/', import.meta.url);
 const migrations = await Promise.all((await readdir(migrationDir)).filter(name => name.endsWith('.sql')).sort()
@@ -276,6 +303,16 @@ for (const [name, open] of backends) {
     assert.equal(checkIn.status,200);
     const {id} = await checkIn.json();
     assert.equal((await post('/videos',{shiftId:id,links:'https://example.com/video'},dimas)).status,400);
+    assert.equal((await post('/videos',{shiftId:id,links:'https://www.tiktok.com/@demo/video/6718335390845095173'},nadia)).status,200);
+    const video = await db.get('SELECT id FROM videos WHERE shift_id=?',id);
+    const preview = cookie => fetch(base + '/api/videos/' + video.id + '/tiktok-preview',{headers:{Cookie:cookie}});
+    assert.equal((await preview(nadia)).status,403);
+    const ownerPreview = await preview(ownerCookie);
+    assert.equal(ownerPreview.status,200);
+    assert.deepEqual(await ownerPreview.json(),{videoId:'6718335390845095173'});
+    assert.match(ownerPreview.headers.get('content-security-policy'),/frame-src https:\/\/www\.tiktok\.com;/);
+    const ownerVideoState = await (await fetch(base + '/api/state',{headers:{Cookie:ownerCookie}})).json();
+    assert.match(contentView(ownerVideoState,true,'pending',new Set(),{}),/Pratinjau TikTok/);
     assert.equal((await post('/videos/review',{ids:[1],status:'approved'},nadia)).status,403);
     const requested = await post('/daily-requests',{day:workday(),kind:'target',target:12,reason:'Bahan terbatas'},nadia);
     assert.equal(requested.status,200);
@@ -287,7 +324,9 @@ for (const [name, open] of backends) {
     assert.deepEqual(unrelated.dailyRequests,[]);
     assert.equal((await post(decision,{status:'approved',response:'Disetujui'},ownerCookie)).status,200);
     const nadiaState = await fetch(base + '/api/state',{headers:{Cookie:nadia}});
-    assert.equal((await nadiaState.json()).dailyRequests[0].status,'approved');
+    const employeeVideoState = await nadiaState.json();
+    assert.equal(employeeVideoState.dailyRequests[0].status,'approved');
+    assert.doesNotMatch(contentView(employeeVideoState,false,'day',new Set(),{name:'Nadia Uji'}),/Pratinjau TikTok/);
 
     const issue = (cookie, current = 'Testing123456') => post('/recovery-code',{current},cookie);
     const recover = (code, username = 'owner', origin = base) =>

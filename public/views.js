@@ -1,3 +1,5 @@
+import { tiktokPreviewSource } from './tiktok.js';
+
 export const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[char]);
@@ -287,18 +289,22 @@ export function dailyRequestsView(s, owner) {
 }
 
 const labels = { pending: 'Menunggu', approved: 'Disetujui', revision: 'Perlu revisi', rejected: 'Ditolak', day: 'Semua status' };
-export function contentView(s, owner, tab, selection, user) {
+export function contentView(s, owner, tab, selection, user, previewId) {
   const filters = owner ? ['pending','day'] : ['day','pending','approved','revision','rejected'];
   const active = submissionShift(s);
   const list = s.videos.filter(v => owner && tab === 'pending' ? v.status === 'pending'
     : v.day === s.day && (tab === 'day' || v.status === tab));
   const shownSelection = list.filter(v => selection.has(v.id));
+  const previewable = new Set(owner ? list.filter(v => v.platform === 'TikTok' && tiktokPreviewSource(v.url)).map(v => v.id) : []);
+  const preview = list.find(v => v.id === previewId && previewable.has(v.id)) ?? list.find(v => previewable.has(v.id));
   const rows = list.map(v => {
     const review = owner && tab === 'pending';
     return `<tr>${review ? `<td class="check-col"><input type="checkbox" aria-label="Pilih video ${v.id}" data-select="${v.id}" ${selection.has(v.id) ? 'checked' : ''}></td>` : ''}
       ${owner ? `<td><div class="person">${avatar(v.name,v.user_id)}<span><strong>${escape(v.name)}</strong><small>${dateLabel(v.day)}</small></span></div></td>` : ''}
       <td><a class="video-link" href="${escape(v.url)}" target="_blank" rel="noreferrer">${icon('arrow-up-right')}<span>${escape(v.platform)}</span></a>
-      <small class="table-sub url" title="${escape(v.url)}">${escape(v.url.replace(/^https?:\/\//,''))}</small></td>
+      <small class="table-sub url" title="${escape(v.url)}">${escape(v.url.replace(/^https?:\/\//,''))}</small>
+      ${previewable.has(v.id) ? button('Pratinjau','play-circle','preview-tiktok','quiet-button preview-button',
+        'data-id="' + v.id + '" aria-controls="tiktok-preview" aria-pressed="' + (preview.id === v.id) + '" aria-label="Pratinjau TikTok, video ' + v.id + '"') : ''}</td>
       <td>${badge(v.payment_id ? 'paid' : v.status)}${v.reason ? `<small class="table-sub wrap">${escape(v.reason)}</small>` : ''}</td>
       <td>${v.category === 'bonus' ? 'Tambahan' : v.category === 'base' ? 'Pokok' : '—'}</td><td>${v.category === 'bonus' ? rupiah(v.amount) : '—'}${bonusReasonNote(v)}</td>
       ${owner ? (review ? `<td><button type="button" class="text-link" data-act="review-one" data-id="${v.id}">Review</button></td>` : '<td></td>')
@@ -307,6 +313,18 @@ export function contentView(s, owner, tab, selection, user) {
   const review = owner && tab === 'pending';
   return pageHead(owner ? 'Review konten' : 'Konten saya', owner ? 'Periksa link video dan setujui satu per satu atau sekaligus.' : 'Setor link video dan pantau hasil review.',
     owner ? dayFilter(s) : (active?.day && active.day !== s.day ? button('Buka hari kerja aktif','calendar-blank','active-day','secondary') : ''))
+    + (preview ? `<section class="panel tiktok-preview" id="tiktok-preview" aria-labelledby="tiktok-preview-title" data-video-id="${preview.id}">
+      <div class="tiktok-preview-info">
+        <h2 id="tiktok-preview-title" tabindex="-1">Pratinjau TikTok</h2>
+        <p>${escape(preview.name)} · Video #${preview.id} · ${dateLabel(preview.day)}</p>
+        <div class="tiktok-preview-actions">
+          ${preview.status === 'pending' ? button('Review video ini','check-square','review-one','secondary','data-id="' + preview.id + '"') : ''}
+          <a class="text-link" href="${escape(preview.url)}" target="_blank" rel="noreferrer">Buka di TikTok ${icon('arrow-up-right')}</a>
+        </div>
+        <p class="quiet" data-tiktok-status role="status">Memuat pemutar TikTok…</p>
+      </div>
+      <div class="tiktok-player" data-tiktok-player></div>
+    </section>` : '')
     + (owner ? '' : `<section class="panel submit-panel"><div class="panel-head"><div><h2>Setor link video</h2><p>Satu link per baris. Kamu bisa menyetor hingga 100 link sekaligus.</p></div><span class="metric-icon mint">${icon('link-simple')}</span></div>
         <form data-form="submit-links" class="link-form"><label class="sr-only" for="links">Link video</label>
         <textarea id="links" name="links" rows="4" placeholder="https://www.tiktok.com/@akun/video/..." ${active ? 'required' : 'disabled'}></textarea>

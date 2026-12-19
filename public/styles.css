@@ -152,6 +152,15 @@ tr > :last-child { padding-right: 17px; }
 tbody td { vertical-align: middle; }
 tbody tr:hover { background: #fbfcfb; }
 .table-sub { display: block; color: var(--muted); margin-top: 4px; }
+.button.preview-button { min-height: 32px; margin-top: 4px; padding: 4px 7px; }
+.preview-button[aria-pressed=true] { background: var(--primary-soft); }
+.tiktok-preview { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px 24px; padding: 17px; margin-bottom: 15px; }
+.tiktok-preview-info { flex: 1 1 200px; min-width: 0; }
+.tiktok-preview h2 { font-size: 16px; }
+.tiktok-preview p { font-size: 12px; line-height: 1.5; margin: 5px 0 10px; color: var(--muted); }
+.tiktok-preview-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.tiktok-player { width: min(100%, 290px); }
+.tiktok-player iframe { display: block; width: 100%; height: clamp(320px, 52vh, 480px); border: 0; border-radius: 12px; background: #121614; }
 .url { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
 .wrap { white-space: normal; min-width: 100px; max-width: 280px; overflow-wrap: anywhere; }
 .person { display: flex; align-items: center; gap: 8px; }

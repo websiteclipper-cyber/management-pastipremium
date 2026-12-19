@@ -4,6 +4,7 @@ import {
   attendanceEntries, dailyPlan, dailyRequestsView, recapNotes, requestLabels, statusLabel,
 } from './views.js';
 import { bonusVideoIds, maxIncentiveAmount } from './video-incentives.js';
+import { tiktokPlayerOrigin, tiktokPreviewSource } from './tiktok.js';
 
 const shell = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -29,6 +30,9 @@ let toastTimer;
 let activeSubmit;
 let worker;
 let emailLink;
+let tiktokPreviewId;
+let tiktokPlaying = false;
+let tiktokLoadTimer;
 
 const role = () => session.user.role;
 const owner = () => role() === 'owner';
@@ -66,14 +70,16 @@ function say(message, isError = false) {
   toastTimer = setTimeout(() => { toast.hidden = true; }, isError ? 6500 : 3800);
 }
 
-async function refresh(repaint = true) {
+async function refresh(repaint = true, preservePreview = false) {
   const id = ++refreshId;
   const params = new URLSearchParams(Object.entries(filter).filter(([, value]) => value));
   const next = await api('/state?' + params);
-  if (id !== refreshId || !session.user) return;
+  if (id !== refreshId || !session.user || (preservePreview && tiktokPlaying)) return;
+  const unchanged = preservePreview && data && Object.keys(next).every(key =>
+    key === 'now' || JSON.stringify(next[key]) === JSON.stringify(data[key]));
   data = next;
   clockDelta = next.now - Date.now();
-  if (repaint) render();
+  if (repaint && !unchanged) render();
 }
 
 function resetContext() {
@@ -81,6 +87,7 @@ function resetContext() {
   filter = {};
   selection.clear();
   contentTab = '';
+  tiktokPreviewId = undefined;
   drawer = false;
   inbox = false;
 }
@@ -162,6 +169,8 @@ function sidebar(active) {
 }
 
 function render() {
+  clearTimeout(tiktokLoadTimer);
+  tiktokPlaying = false;
   if (!session) return;
   if (!session.user) {
     shell.innerHTML = loginScreen();
@@ -173,7 +182,7 @@ function render() {
     ringkasan: () => ownerHome(data,session.user), 'hari-ini': () => employeeHome(data,session.user),
     absensi: () => attendanceView(data,true,session.user), riwayat: () => attendanceView(data,false,session.user),
     pengajuan: () => dailyRequestsView(data,owner()),
-    konten: () => contentView(data,owner(),contentTab || (owner() ? 'pending' : 'day'),selection,session.user),
+    konten: () => contentView(data,owner(),contentTab || (owner() ? 'pending' : 'day'),selection,session.user,tiktokPreviewId),
     insentif: () => incentiveView(data,owner()), karyawan: () => employeesView(data),
     pengaturan: () => settingsView(data), sop: () => sopView(data),
   };
@@ -192,7 +201,50 @@ function render() {
       <main class="main-inner" id="main-content">${page[active]()}</main>
     </div></div>`;
   document.title = label + ' · ' + data.settings.name;
+  const preview = shell.querySelector('#tiktok-preview');
+  if (preview) void loadTikTokPreview(preview);
 }
+
+async function loadTikTokPreview(panel) {
+  const video = data.videos.find(v => v.id === Number(panel.dataset.videoId));
+  const source = tiktokPreviewSource(video?.url);
+  const status = panel.querySelector('[data-tiktok-status]');
+  let videoId = source?.id;
+  if (source?.shortUrl) {
+    try { ({ videoId } = await api('/videos/' + video.id + '/tiktok-preview')); } catch {}
+  }
+  if (!panel.isConnected) return;
+  if (typeof videoId !== 'string' || !/^\d{1,24}$/.test(videoId)) {
+    status.textContent = 'Pratinjau tidak tersedia. Coba buka video di TikTok.';
+    return;
+  }
+  const frame = document.createElement('iframe');
+  frame.title = 'Pemutar TikTok, video ' + video.id;
+  frame.allow = 'fullscreen';
+  frame.referrerPolicy = 'no-referrer';
+  frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
+  frame.src = tiktokPlayerOrigin + '/player/v1/' + videoId + '?autoplay=0&rel=0';
+  panel.querySelector('[data-tiktok-player]').append(frame);
+  tiktokLoadTimer = setTimeout(() => {
+    status.textContent = 'Pemutar belum siap. Jika video tidak muncul, coba buka di TikTok.';
+  }, 10_000);
+}
+
+window.addEventListener('message', event => {
+  if (event.origin !== tiktokPlayerOrigin || event.data?.['x-tiktok-player'] !== true) return;
+  const panel = shell.querySelector('#tiktok-preview');
+  if (!panel || panel.querySelector('iframe')?.contentWindow !== event.source) return;
+  if (event.data.type === 'onStateChange') tiktokPlaying = event.data.value === 1;
+  const status = panel.querySelector('[data-tiktok-status]');
+  if (event.data.type === 'onPlayerReady' || tiktokPlaying) {
+    clearTimeout(tiktokLoadTimer);
+    status.textContent = '';
+  } else if (event.data.type === 'onPlayerError' || event.data.type === 'onError') {
+    clearTimeout(tiktokLoadTimer);
+    tiktokPlaying = false;
+    status.textContent = 'Video tidak bisa diputar di sini. Coba buka di TikTok.';
+  }
+});
 
 function modal(title, description, form, fields, label, { meta = '', warning = false } = {}) {
   dialog.innerHTML = `<div class="modal-head"><div><h2 id="modal-title">${title}</h2>${description ? `<p>${description}</p>` : ''}</div>
@@ -297,6 +349,7 @@ async function call(path, payload, message) {
 function review(ids) {
   const videos = data.videos.filter(v => ids.includes(v.id) && v.status === 'pending');
   if (!videos.length) return;
+  shell.querySelector('#tiktok-preview iframe')?.contentWindow?.postMessage({type:'pause','x-tiktok-player':true}, tiktokPlayerOrigin);
   const bonusIds = bonusVideoIds(videos);
   const extraVideos = videos.filter(v => bonusIds.has(v.id));
   const fields = extraVideos.map(v => `<fieldset class="bonus-option">
@@ -485,7 +538,17 @@ const actions = {
   reset: el => modal('Reset password','Buat password baru untuk ' + escape(person(Number(el.dataset.id)).name) + '. Sesi lamanya akan berakhir.','reset',
     input('Password baru','password','password','','required minlength="10" maxlength="128" autocomplete="new-password"'),
     'Simpan password',{meta:'data-id="' + el.dataset.id + '"'}),
-  tab: el => { contentTab = el.dataset.tab; selection.clear(); render(); },
+  tab: el => { contentTab = el.dataset.tab; selection.clear(); tiktokPreviewId = undefined; render(); },
+  'preview-tiktok': el => {
+    const id = Number(el.dataset.id);
+    if (Number(shell.querySelector('#tiktok-preview')?.dataset.videoId) !== id) {
+      tiktokPreviewId = id;
+      render();
+    }
+    const heading = shell.querySelector('#tiktok-preview-title');
+    heading?.focus({preventScroll:true});
+    heading?.closest('section').scrollIntoView({block:'start'});
+  },
   'active-day': async () => { filter.day = data.active?.day ?? data.today; await refresh(); },
   'review-one': el => review([Number(el.dataset.id)]),
   'review-many': () => review([...selection]),
@@ -697,6 +760,7 @@ window.addEventListener('hashchange', () => {
   drawer = false;
   selection.clear();
   contentTab = '';
+  tiktokPreviewId = undefined;
   render();
   window.scrollTo(0,0);
   refresh().catch(error => say(error.message,true));
@@ -718,9 +782,11 @@ setInterval(() => {
 setInterval(() => {
   if (!session?.user || document.hidden || dialog.open || activeSubmit || inbox || drawer) return;
   const active = document.activeElement;
-  if (active?.closest('form') || active?.matches('input,textarea,select') || document.querySelector('#links')?.value) return;
+  if (active?.closest('form') || active?.matches('input,textarea,select,iframe') || document.querySelector('#links')?.value) return;
   if (owner() && route() === 'pengaturan') return;
-  refresh().catch(error => say(error.message,true));
+  const hasPreview = Boolean(shell.querySelector('#tiktok-preview'));
+  if (hasPreview && tiktokPlaying) return;
+  refresh(true,hasPreview).catch(error => say(error.message,true));
 },30_000);
 
 async function boot() {

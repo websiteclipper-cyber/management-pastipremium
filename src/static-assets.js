@@ -4,6 +4,7 @@ export const files = new Map([
   ['/ketentuan.html', 'public/ketentuan.html'],
   ['/styles.css', 'public/styles.css'], ['/app.js', 'public/app.js'], ['/views.js', 'public/views.js'],
   ['/video-incentives.js', 'public/video-incentives.js'],
+  ['/tiktok.js', 'public/tiktok.js'],
   ['/sw.js', 'public/sw.js'], ['/manifest.webmanifest', 'public/manifest.webmanifest'],
   ['/icon-192.png', 'public/icon-192.png'], ['/icon-512.png', 'public/icon-512.png'],
   ['/icons/style.css', 'node_modules/@phosphor-icons/web/src/regular/style.css'],
