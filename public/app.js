@@ -224,10 +224,15 @@ async function loadTikTokPreview(panel) {
   frame.referrerPolicy = 'no-referrer';
   frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
   frame.src = tiktokPlayerOrigin + '/player/v1/' + videoId + '?autoplay=0&rel=0';
-  panel.querySelector('[data-tiktok-player]').append(frame);
+  frame.addEventListener('load', () => {
+    if (!panel.isConnected || status.hasAttribute('data-player-error')) return;
+    clearTimeout(tiktokLoadTimer);
+    status.textContent = '';
+  }, {once:true});
   tiktokLoadTimer = setTimeout(() => {
     status.textContent = 'Pemutar belum siap. Jika video tidak muncul, coba buka di TikTok.';
   }, 10_000);
+  panel.querySelector('[data-tiktok-player]').append(frame);
 }
 
 window.addEventListener('message', event => {
@@ -238,10 +243,12 @@ window.addEventListener('message', event => {
   const status = panel.querySelector('[data-tiktok-status]');
   if (event.data.type === 'onPlayerReady' || tiktokPlaying) {
     clearTimeout(tiktokLoadTimer);
+    status.removeAttribute('data-player-error');
     status.textContent = '';
   } else if (event.data.type === 'onPlayerError' || event.data.type === 'onError') {
     clearTimeout(tiktokLoadTimer);
     tiktokPlaying = false;
+    status.setAttribute('data-player-error','');
     status.textContent = 'Video tidak bisa diputar di sini. Coba buka di TikTok.';
   }
 });
