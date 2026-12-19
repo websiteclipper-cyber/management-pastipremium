@@ -3,6 +3,7 @@ import {
   ownerHome, employeeHome, attendanceView, contentView, incentiveView, employeesView, settingsView, sopView,
   attendanceEntries, dailyPlan, dailyRequestsView, recapNotes, requestLabels, statusLabel,
 } from './views.js';
+import { bonusVideoIds, maxIncentiveAmount } from './video-incentives.js';
 
 const shell = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -294,10 +295,28 @@ async function call(path, payload, message) {
 }
 
 function review(ids) {
-  if (!ids.length) return;
-  modal('Review ' + ids.length + ' video','Periksa akun, akses, dan brief sebelum mengambil keputusan.','review',
+  const videos = data.videos.filter(v => ids.includes(v.id) && v.status === 'pending');
+  if (!videos.length) return;
+  const bonusIds = bonusVideoIds(videos);
+  const extraVideos = videos.filter(v => bonusIds.has(v.id));
+  const fields = extraVideos.map(v => `<fieldset class="bonus-option">
+    <legend>Video #${v.id} · ${escape(v.name)}</legend>
+    <a class="video-link bonus-link" href="${escape(v.url)}" target="_blank" rel="noreferrer">${icon('arrow-up-right')}${escape(v.url.replace(/^https?:\/\//,''))}</a>
+    <span class="quiet">Tarif standar ${rupiah(v.rate)}</span>
+    ${input('Nominal khusus (Rp)', 'bonus-' + v.id, 'number', '', `min="1" max="${maxIncentiveAmount}" step="1"`)}
+    ${area('Alasan nominal khusus','bonus-reason-' + v.id)}
+  </fieldset>`).join('');
+  modal('Review ' + videos.length + ' video','Periksa akun, akses, dan brief sebelum mengambil keputusan.','review',
     `<label>Keputusan<select name="status"><option value="approved">Setujui</option><option value="revision">Minta revisi</option><option value="rejected">Tolak</option></select></label>
-      ${area('Alasan (wajib untuk revisi atau penolakan)','reason')}`,'Simpan keputusan',{ meta: 'data-ids="' + ids.join(',') + '"' });
+    <fieldset class="review-incentives" data-review-incentives>
+      ${extraVideos.length ? `<details>
+        <summary>Atur insentif khusus (${extraVideos.length} video tambahan)</summary>
+        <p class="quiet">Kosongkan nominal untuk memakai tarif standar. Isi alasan jika mengatur nominal khusus.</p>
+        ${fields}
+      </details>` : '<p class="quiet">Pilihan ini masih masuk kuota video pokok.</p>'}
+    </fieldset>
+    ${area('Alasan (wajib untuk revisi atau penolakan)','reason')}`,'Simpan keputusan',
+    { meta: 'data-ids="' + videos.map(v => v.id).join(',') + '"' });
 }
 
 function exportCsv(type) {
@@ -312,8 +331,8 @@ function exportCsv(type) {
         return [[user.name,day,statusLabel(plan.status),actual ? clockLabel(shift.start_at) : '',shift?.end_at ? clockLabel(shift.end_at) : '',
           actual ? Math.floor(worked(shift,data.now)/60_000) : '',shift?.approved ?? 0,plan.target,recapNotes(shift,plan).join(' | ')]];
       })]
-    : [['Nama','Tanggal kerja','Link','Nominal','Status'],
-      ...data.bonusVideos.map(v => [v.name,v.day,v.url,v.amount,v.payment_id ? 'Dibayar' : 'Belum dibayar'])];
+    : [['Nama','Tanggal kerja','Link','Nominal','Status','Alasan nominal khusus'],
+      ...data.bonusVideos.map(v => [v.name,v.day,v.url,v.amount,v.payment_id ? 'Dibayar' : 'Belum dibayar',v.bonus_reason])];
   const cell = value => {
     let content = String(value ?? '');
     if (/^\s*[=+@-]/.test(content)) content = "'" + content;
@@ -559,7 +578,14 @@ const forms = {
     field.select();
   },
   review: async (fields, el) => {
-    await api('/videos/review',{ids:el.dataset.ids.split(',').map(Number),...Object.fromEntries(fields)});
+    const ids = el.dataset.ids.split(',').map(Number);
+    const status = fields.get('status');
+    const customBonuses = ids.flatMap(videoId => {
+      const amount = trim('bonus-' + videoId,fields);
+      const reason = trim('bonus-reason-' + videoId,fields);
+      return amount || reason ? [{videoId,amount:Number(amount),reason}] : [];
+    });
+    await api('/videos/review',{ids,status,reason:trim('reason',fields),customBonuses});
     selection.clear();
     dialog.close();
     await refresh();
@@ -636,7 +662,10 @@ document.addEventListener('submit', async event => {
 
 document.addEventListener('change', event => {
   const el = event.target;
-  if (el.matches('[data-day]') && el.value) {
+  if (el.matches('[data-form="review"] select[name="status"]')) {
+    const incentives = el.form.querySelector('[data-review-incentives]');
+    incentives.hidden = incentives.disabled = el.value !== 'approved';
+  } else if (el.matches('[data-day]') && el.value) {
     filter.day = el.value;
     selection.clear();
     refresh().catch(error => say(error.message,true));

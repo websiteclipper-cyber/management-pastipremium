@@ -1,5 +1,6 @@
 import { elapsed, minute, workday, validDay, parseLocal, videoLink, isWorkday, dayLength } from './domain.js';
 import { audit, getSetting, notify } from './store.js';
+import { bonusVideoIds, maxIncentiveAmount } from '../public/video-incentives.js';
 
 export class RequestError extends Error {
   constructor(status, message) {
@@ -57,9 +58,13 @@ const shiftSelect = `
   ) b ON b.shift_id=s.id
 `;
 
+const approvedInShift = `CASE WHEN v.status='pending' THEN (
+  SELECT COUNT(*) FROM videos approved WHERE approved.shift_id=v.shift_id AND approved.status='approved'
+) END AS approved_in_shift`;
+
 const videoSelect = `
   SELECT v.id, v.shift_id, v.url, v.platform, v.status, v.category, v.amount, v.submitted_at, v.reviewed_at,
-    v.reason, v.payment_id, s.day, s.user_id, s.target, s.rate, u.name,
+    v.reason, v.bonus_reason, v.payment_id, s.day, s.user_id, s.target, s.rate, u.name, ${approvedInShift},
     p.paid_at, reviewer.name AS reviewer
   FROM videos v JOIN shifts s ON s.id=v.shift_id JOIN users u ON u.id=s.user_id
   LEFT JOIN payments p ON p.id=v.payment_id LEFT JOIN users reviewer ON reviewer.id=v.reviewer_id
@@ -220,33 +225,47 @@ export async function resubmit(db, user, id, data, now = Date.now()) {
 }
 
 export async function reviewVideos(db, user, data, now = Date.now()) {
-  const { ids, status } = data;
+  requireValue(user.role === 'owner', 'Akses ini hanya tersedia untuk owner.', 403);
+  const { ids, status, customBonuses = [] } = data;
   const reason = clean(data.reason);
   requireValue(Array.isArray(ids) && ids.length > 0 && ids.length <= 200 && ids.every(id => integer(id, 1, Number.MAX_SAFE_INTEGER)),
     'Pilih maksimal 200 video untuk ditinjau.');
   requireValue(['approved', 'revision', 'rejected'].includes(status), 'Keputusan review tidak valid.');
   requireValue(status === 'approved' || reason, 'Tuliskan alasan keputusan.');
+  const selected = [...new Set(ids)];
+  requireValue(Array.isArray(customBonuses) && customBonuses.length <= selected.length
+    && (!customBonuses.length || status === 'approved'), 'Insentif khusus hanya dapat disimpan saat menyetujui video.');
+  const overrides = new Map();
+  for (const entry of customBonuses) {
+    requireValue(entry && selected.includes(entry.videoId) && !overrides.has(entry.videoId),
+      'Pilihan video untuk insentif khusus tidak valid.');
+    const customReason = clean(entry.reason);
+    requireValue(integer(entry.amount, 1, maxIncentiveAmount) && customReason,
+      'Isi nominal khusus Rp1–Rp1.000.000 dan alasan untuk video #' + entry.videoId + '.');
+    overrides.set(entry.videoId, { amount: entry.amount, reason: customReason });
+  }
   return db.transaction(async tx => {
-    const selected = [...new Set(ids)];
     const unique = await tx.all(`
-      SELECT v.*,s.target,s.rate,s.user_id FROM videos v JOIN shifts s ON s.id=v.shift_id
+      SELECT v.*,s.target,s.rate,s.user_id,${approvedInShift} FROM videos v JOIN shifts s ON s.id=v.shift_id
       WHERE v.id IN (${selected.map(() => '?').join(',')})
       ORDER BY v.submitted_at, v.id
     `, ...selected);
     requireValue(unique.length === selected.length && unique.every(video => video.status === 'pending'),
       'Antrean sudah berubah. Muat ulang dan pilih kembali.', 409);
-    const approvedCounts = new Map();
+    const bonusIds = status === 'approved' ? bonusVideoIds(unique) : new Set();
+    for (const id of overrides.keys()) {
+      requireValue(bonusIds.has(id), 'Video #' + id + ' masih masuk kuota pokok. Muat ulang untuk mengecek antrean review.', 409);
+    }
     const touched = new Map();
     for (const video of unique) {
-      if (status === 'approved' && !approvedCounts.has(video.shift_id)) {
-        const { total } = await tx.get("SELECT COUNT(*) AS total FROM videos WHERE shift_id=? AND status='approved'", video.shift_id);
-        approvedCounts.set(video.shift_id, total);
-      }
-      const bonus = status === 'approved' && approvedCounts.get(video.shift_id) >= video.target;
+      const bonus = bonusIds.has(video.id);
       const category = status === 'approved' ? (bonus ? 'bonus' : 'base') : null;
-      await tx.run('UPDATE videos SET status=?,category=?,amount=?,reviewed_at=?,reviewer_id=?,reason=? WHERE id=?', status, category, bonus ? video.rate : 0, now, user.id, reason || null, video.id);
-      if (status === 'approved') approvedCounts.set(video.shift_id, approvedCounts.get(video.shift_id) + 1);
-      await audit(tx, user, status, 'video', video.id, { category, amount: bonus ? video.rate : 0, reason });
+      const custom = overrides.get(video.id);
+      const amount = bonus ? (custom?.amount ?? video.rate) : 0;
+      const bonusReason = custom?.reason ?? null;
+      await tx.run('UPDATE videos SET status=?,category=?,amount=?,reviewed_at=?,reviewer_id=?,reason=?,bonus_reason=? WHERE id=?',
+        status, category, amount, now, user.id, reason || null, bonusReason, video.id);
+      await audit(tx, user, status, 'video', video.id, { category, amount, reason, ...(custom && { bonusReason }) });
       const result = touched.get(video.user_id) ?? { count: 0, firstId: video.id };
       result.count++;
       touched.set(video.user_id, result);

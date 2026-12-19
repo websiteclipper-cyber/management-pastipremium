@@ -300,7 +300,7 @@ export function contentView(s, owner, tab, selection, user) {
       <td><a class="video-link" href="${escape(v.url)}" target="_blank" rel="noreferrer">${icon('arrow-up-right')}<span>${escape(v.platform)}</span></a>
       <small class="table-sub url" title="${escape(v.url)}">${escape(v.url.replace(/^https?:\/\//,''))}</small></td>
       <td>${badge(v.payment_id ? 'paid' : v.status)}${v.reason ? `<small class="table-sub wrap">${escape(v.reason)}</small>` : ''}</td>
-      <td>${v.category === 'bonus' ? 'Tambahan' : v.category === 'base' ? 'Pokok' : '—'}</td><td>${v.category === 'bonus' ? rupiah(v.amount) : '—'}</td>
+      <td>${v.category === 'bonus' ? 'Tambahan' : v.category === 'base' ? 'Pokok' : '—'}</td><td>${v.category === 'bonus' ? rupiah(v.amount) : '—'}${bonusReasonNote(v)}</td>
       ${owner ? (review ? `<td><button type="button" class="text-link" data-act="review-one" data-id="${v.id}">Review</button></td>` : '<td></td>')
         : `<td>${v.status === 'revision' ? button('Kirim ulang','arrow-clockwise','resubmit','quiet-button','data-id="' + v.id + '"') : ''}</td>`}</tr>`;
   }).join('');
@@ -320,6 +320,10 @@ export function contentView(s, owner, tab, selection, user) {
     </section>`;
 }
 
+function bonusReasonNote(video) {
+  return video.bonus_reason ? `<small class="table-sub wrap">${escape(video.bonus_reason)}</small>` : '';
+}
+
 export function incentiveView(s, owner) {
   const total = getSum(s.totals,'amount');
   const paid = getSum(s.totals,'paid');
@@ -333,7 +337,7 @@ export function incentiveView(s, owner) {
     <td>${dateLabel(p.from_day)} – ${dateLabel(p.to_day)}</td><td>${p.count}</td><td><strong>${rupiah(p.amount)}</strong></td><td class="wrap">${escape(p.note || '—')}</td></tr>`).join('');
   const bonusRows = s.bonusVideos.map(v => `<tr><td>${dateLabel(v.day)}</td>${owner ? `<td>${escape(v.name)}</td>` : ''}
     <td><a class="video-link" href="${escape(v.url)}" target="_blank" rel="noreferrer">${icon('arrow-up-right')}${escape(v.platform)} · Video ${v.id}</a></td>
-    <td>${rupiah(v.amount)}</td><td>${v.payment_id ? badge('paid') : 'Belum dibayar'}</td></tr>`).join('');
+    <td>${rupiah(v.amount)}${bonusReasonNote(v)}</td><td>${v.payment_id ? badge('paid') : 'Belum dibayar'}</td></tr>`).join('');
   return pageHead(owner ? 'Insentif tim' : 'Insentif saya', 'Rekap video tambahan yang disetujui dan riwayat pembayaran.',
     button('Ekspor CSV','download-simple','export-bonus','secondary'))
     + `<div class="metrics employee-metrics">
@@ -386,7 +390,7 @@ export function sopView(s) {
     ['video-camera','Setor hasil','Kumpulkan link video dari akun penugasan, satu link per baris. Owner meninjau video yang bisa dibuka dan sesuai brief. Satu link video yang dikenali hanya bisa diklaim sekali.'],
     ['target','Penuhi target','Target saat ini ' + s.settings.target + ' video disetujui per hari kerja. Video berstatus perlu revisi bisa dikirim ulang. Durasi kerja dan target video dicatat masing-masing.'],
     ['clipboard-text','Ajukan izin atau target','Pilih tanggal kerja dan isi alasan di menu Pengajuan. Izin dan perubahan target dicatat di rekap setelah owner menyetujuinya.'],
-    ['wallet','Lihat insentif','Video disetujui yang melebihi kuota dasar sesi mendapat ' + rupiah(s.settings.rate) + ' per video. Penyesuaian target harian hanya berlaku untuk evaluasi produksi. Pembayaran ditandai oleh owner.'],
+    ['wallet','Lihat insentif','Tarif standar sesi baru ' + rupiah(s.settings.rate) + ' per video tambahan yang disetujui. Owner bisa menetapkan nominal khusus dengan alasan saat review. Penyesuaian target harian hanya berlaku untuk evaluasi produksi. Pembayaran ditandai oleh owner.'],
     ['flag','Laporkan kendala','Laporkan jika bahan belum tersedia, akun bermasalah, atau unggahan gagal. Laporan masuk ke daftar tindak lanjut owner.'],
     ['sign-out','Akhiri kerja','Check-out saat selesai bekerja. Jika durasi masih kurang, gunakan izin pulang awal yang disetujui atau isi alasan saat check-out. Ajukan koreksi jika catatan jam perlu diperbaiki.'],
   ];

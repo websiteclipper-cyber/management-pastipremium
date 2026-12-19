@@ -14,7 +14,7 @@ import {
 } from '../src/operations.js';
 import { deliverPush, scheduleReminders, validSubscription } from '../src/reminders.js';
 import { gmailRecoveryMailer } from '../src/recovery-email.js';
-import { attendanceEntries, attendanceView, dailyPlan, dailyRequestsView } from '../public/views.js';
+import { attendanceEntries, attendanceView, dailyPlan, dailyRequestsView, incentiveView } from '../public/views.js';
 import vercelHandler from '../api/index.js';
 
 const employee = { id: 2, name: 'Nadia', username: 'nadia', role: 'employee', joined_day: '2026-12-01' };
@@ -118,6 +118,48 @@ for (const [name, open] of backends) {
     assert.equal(state.totals[0].amount,2000);
     assert.equal(state.totals[0].paid,1500);
     assert.equal(state.payments[0].count,3);
+  });
+
+  test(`sets a custom incentive only for additional videos and pays the approved amount (${name})`, async t => {
+    const db = await fixture(t, open);
+    await attendanceAction(db,employee,{action:'in'},start);
+    const links = Array.from({length:23},(_,i) => 'https://www.tiktok.com/@akun/video/' + (104300+i)).join('\n');
+    assert.equal((await submitLinks(db,employee,{links},start+minute)).inserted,23);
+    const ids = (await db.all('SELECT id FROM videos ORDER BY id')).map(v => v.id);
+    await reviewVideos(db,owner,{ids:ids.slice(0,18),status:'approved'},start+2*minute);
+    const params = new URLSearchParams({day,from:day,to:day});
+    const before = await appState(db,owner,params,start+2*minute);
+    assert.equal(before.videos.find(v => v.id === ids[20]).approved_in_shift,18);
+
+    const selection = ids.slice(18).reverse();
+    const decision = {ids:selection,status:'approved',reason:'Sudah sesuai brief'};
+    const custom = {videoId:ids[20],amount:2000,reason:'Editing <khusus>'};
+    await assert.rejects(() => reviewVideos(db,owner,{...decision,customBonuses:[{...custom,videoId:ids[19]}]}),/kuota pokok/);
+    await assert.rejects(() => reviewVideos(db,owner,{...decision,customBonuses:[{...custom,reason:'  '}]}),/Isi nominal khusus/);
+    await assert.rejects(() => reviewVideos(db,owner,{...decision,customBonuses:[{...custom,amount:123.5}]}),/Isi nominal khusus/);
+    await assert.rejects(() => reviewVideos(db,owner,{...decision,status:'revision',customBonuses:[custom]}),/saat menyetujui/);
+    assert.equal((await db.get("SELECT COUNT(*) AS total FROM videos WHERE status='pending'")).total,5);
+
+    await reviewVideos(db,owner,{...decision,customBonuses:[custom]},start+3*minute);
+    const state = await appState(db,employee,params,start+3*minute);
+    assert.equal(state.videos.find(v => v.id === ids[19]).category,'base');
+    assert.equal(state.totals[0].amount,3000);
+    assert.deepEqual(state.bonusVideos.map(v => v.amount).sort((a,b) => a-b),[500,500,2000]);
+    const special = state.bonusVideos.find(v => v.id === custom.videoId);
+    assert.equal(special.bonus_reason,custom.reason);
+    assert.equal(special.reason,decision.reason);
+    assert.match(incentiveView(state,false),/Editing &lt;khusus&gt;/);
+    assert.match(incentiveView(await appState(db,owner,params,start+3*minute),true),/Editing &lt;khusus&gt;/);
+    const savedAudit = await db.get("SELECT detail FROM audit WHERE action='approved' AND entity='video' AND entity_id=?",custom.videoId);
+    assert.equal(JSON.parse(savedAudit.detail).bonusReason,custom.reason);
+
+    const payment = await recordPayment(db,owner,{userId:employee.id,from:day,to:day,videoIds:ids.slice(20)},start+4*minute);
+    assert.equal(payment.amount,3000);
+    await assert.rejects(() => reviewVideos(db,owner,{ids:[custom.videoId],status:'approved',customBonuses:[{...custom,amount:4000}]}),
+      /Antrean sudah berubah/);
+    const paid = await appState(db,employee,params,start+4*minute);
+    assert.equal(paid.totals[0].paid,3000);
+    assert.equal(paid.bonusVideos.find(v => v.id === custom.videoId).amount,2000);
   });
 
   test(`suppresses reminders during open blockers, queues push, and deduplicates events (${name})`, async t => {

@@ -41,7 +41,7 @@ export function openStore(path) {
       id INTEGER PRIMARY KEY, shift_id INTEGER NOT NULL REFERENCES shifts(id), url TEXT NOT NULL,
       video_key TEXT NOT NULL, platform TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
       category TEXT, amount INTEGER NOT NULL DEFAULT 0, submitted_at INTEGER NOT NULL,
-      reviewed_at INTEGER, reviewer_id INTEGER REFERENCES users(id), reason TEXT,
+      reviewed_at INTEGER, reviewer_id INTEGER REFERENCES users(id), reason TEXT, bonus_reason TEXT,
       payment_id INTEGER REFERENCES payments(id)
     );
     CREATE UNIQUE INDEX IF NOT EXISTS unique_claim ON videos(video_key) WHERE status <> 'rejected';
@@ -90,6 +90,9 @@ export function openStore(path) {
       entity TEXT NOT NULL, entity_id INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL
     );
   `);
+  if (!db.prepare('PRAGMA table_info(videos)').all().some(column => column.name === 'bonus_reason')) {
+    db.exec('ALTER TABLE videos ADD COLUMN bonus_reason TEXT');
+  }
   if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'archived_day')) {
     db.exec('ALTER TABLE users ADD COLUMN archived_day TEXT');
   }
