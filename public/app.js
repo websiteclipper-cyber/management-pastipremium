@@ -1,6 +1,6 @@
 import {
   escape, icon, avatar, button, empty, rupiah, dateLabel, clockLabel, localInput, timer, duration, worked, submissionShift,
-  ownerHome, employeeHome, attendanceView, contentView, incentiveView, employeesView, settingsView, sopView,
+  ownerHome, employeeHome, attendanceView, contentView, incentiveView, employeesView, settingsView, sopView, stockView,
   attendanceEntries, dailyPlan, dailyRequestsView, recapNotes, requestLabels, statusLabel,
 } from './views.js';
 import { bonusVideoIds, maxIncentiveAmount } from './video-incentives.js';
@@ -12,16 +12,20 @@ const toast = document.querySelector('#toast');
 const routes = {
   owner: [['ringkasan','squares-four','Ringkasan'], ['absensi','clock','Absensi'],
     ['konten','video-camera','Konten'], ['insentif','wallet','Insentif'], ['pengajuan','clipboard-text','Pengajuan'], ['karyawan','users','Karyawan'],
+    ['stok','vault','Stok akun'],
     ['pengaturan','gear-six','Pengaturan'], ['sop','book-open','SOP kerja']],
   employee: [['hari-ini','house','Hari ini'], ['konten','video-camera','Konten saya'],
     ['insentif','wallet','Insentif saya'], ['riwayat','clock-counter-clockwise','Riwayat kerja'],
-    ['pengajuan','clipboard-text','Pengajuan'], ['sop','book-open','SOP kerja']],
+    ['pengajuan','clipboard-text','Pengajuan'], ['stok','vault','Stok akun'], ['sop','book-open','SOP kerja']],
 };
 let session;
 let data;
 let filter = {};
 let selection = new Set();
 let contentTab = '';
+let stockTab = 'available';
+let stockProduct = '';
+let stockType = '';
 let drawer = false;
 let inbox = false;
 let refreshId = 0;
@@ -87,6 +91,9 @@ function resetContext() {
   filter = {};
   selection.clear();
   contentTab = '';
+  stockTab = 'available';
+  stockProduct = '';
+  stockType = '';
   tiktokPreviewId = undefined;
   drawer = false;
   inbox = false;
@@ -184,6 +191,7 @@ function render() {
     pengajuan: () => dailyRequestsView(data,owner()),
     konten: () => contentView(data,owner(),contentTab || (owner() ? 'pending' : 'day'),selection,session.user,tiktokPreviewId),
     insentif: () => incentiveView(data,owner()), karyawan: () => employeesView(data),
+    stok: () => stockView(data,owner(),{ tab: stockTab, product: stockProduct, type: stockType }),
     pengaturan: () => settingsView(data), sop: () => sopView(data),
   };
   const unread = data.notifications.filter(n => !n.read_at).length;
@@ -574,6 +582,43 @@ const actions = {
   },
   'export-attendance': () => exportCsv('attendance'),
   'export-bonus': () => exportCsv('bonus'),
+  'add-stock': () => {
+    const products = [...new Set(data.stock.map(a => a.product))];
+    modal('Tambah stok akun','Satu akun per baris. Pisahkan email, password, dan 2FA dengan tanda | (bisa juga tab atau koma). 2FA boleh dikosongkan.','add-stock',
+      `<label>Produk<input name="product" type="text" list="stock-products" maxlength="60" required placeholder="mis. Netflix, Canva Pro"></label>
+      <datalist id="stock-products">${products.map(p => `<option value="${escape(p)}"></option>`).join('')}</datalist>
+      <label>Jenis akun<select name="type"><option value="private">Private · 1 akun untuk 1 pembeli</option><option value="sharing">Sharing · 1 akun untuk beberapa slot</option></select></label>
+      <label data-capacity-field hidden>Jumlah slot per akun sharing<input name="capacity" type="number" min="1" max="100" value="5"></label>
+      <label>Daftar akun<textarea name="lines" rows="6" maxlength="100000" required placeholder="email | password | 2FA"></textarea></label>
+      ${area('Catatan (opsional)','note')}`,'Tambah akun');
+  },
+  'send-stock': el => {
+    const account = data.stock.find(a => a.id === Number(el.dataset.id));
+    if (!account || account.available <= 0) return;
+    modal('Tandai terkirim',escape(account.product) + ' · ' + escape(account.email) + '. Satu slot akan pindah ke Sudah Dikirim.','send-stock',
+      input('Nama atau catatan pembeli (opsional)','buyer','text','','maxlength="120"'),'Tandai terkirim',{meta:'data-id="' + account.id + '"'});
+  },
+  'return-stock': el => modal('Kembalikan ke stok','Slot ini akan kembali ke daftar Belum Dikirim dan catatan pembeli dihapus.','return-stock','','Kembalikan',{meta:'data-id="' + el.dataset.id + '"'}),
+  'archive-stock': el => {
+    const account = data.stock.find(a => a.id === Number(el.dataset.id));
+    if (!account) return;
+    modal('Hapus akun stok',escape(account.product) + ' · ' + escape(account.email) + ' akan dihapus dari daftar, termasuk riwayat terkirimnya. Catatan pengiriman tetap tersimpan di audit. Tindakan ini tidak bisa dibatalkan dari aplikasi.','archive-stock','','Hapus akun',{meta:'data-id="' + account.id + '"',warning:true});
+  },
+  'reveal-card': el => {
+    const card = el.closest('[data-card]');
+    const show = el.getAttribute('aria-pressed') !== 'true';
+    card.querySelectorAll('[data-secret]').forEach(span => { span.textContent = show ? span.dataset.value : '••••••••'; });
+    el.setAttribute('aria-pressed',String(show));
+    el.innerHTML = icon(show ? 'eye-slash' : 'eye') + '<span>' + (show ? 'Sembunyikan' : 'Lihat') + '</span>';
+  },
+  copy: async el => {
+    try {
+      await navigator.clipboard.writeText(el.dataset.copy);
+      say('Disalin ke clipboard.');
+    } catch { say('Tidak bisa menyalin otomatis. Tekan Lihat lalu salin manual.',true); }
+  },
+  'stock-tab': el => { stockTab = el.dataset.tab; render(); },
+  'stock-type': el => { stockType = el.dataset.type; render(); },
 };
 
 const forms = {
@@ -686,6 +731,21 @@ const forms = {
       say(result.inserted + ' link video dikirim.');
     }
   },
+  'add-stock': async fields => {
+    const result = await api('/stock',{ product:trim('product',fields), type:fields.get('type'),
+      capacity:Number(fields.get('capacity')) || 1, lines:fields.get('lines'), note:trim('note',fields) });
+    if (dialog.open) dialog.close();
+    stockTab = 'available';
+    await refresh();
+    if (result.errors.length) {
+      const descriptions = result.errors.slice(0,8).map(e => 'Baris ' + e.line + ': ' + e.message);
+      if (result.errors.length > 8) descriptions.push('+' + (result.errors.length - 8) + ' baris lain');
+      say(result.inserted + ' akun ditambahkan. ' + descriptions.join(' '),true);
+    } else say(result.inserted + ' akun ditambahkan ke stok.');
+  },
+  'send-stock': (fields,el) => call('/stock/' + el.dataset.id + '/send',{ buyer:trim('buyer',fields) },'Slot ditandai terkirim.'),
+  'return-stock': (_,el) => call('/stock/slots/' + el.dataset.id + '/return',{},'Slot dikembalikan ke stok.'),
+  'archive-stock': (_,el) => call('/stock/' + el.dataset.id + '/archive',{},'Akun stok dihapus.'),
 };
 
 document.addEventListener('click', event => {
@@ -735,6 +795,12 @@ document.addEventListener('change', event => {
   if (el.matches('[data-form="review"] select[name="status"]')) {
     const incentives = el.form.querySelector('[data-review-incentives]');
     incentives.hidden = incentives.disabled = el.value !== 'approved';
+  } else if (el.matches('[data-form="add-stock"] select[name="type"]')) {
+    const field = el.form.querySelector('[data-capacity-field]');
+    if (field) field.hidden = el.value !== 'sharing';
+  } else if (el.matches('[data-stock-product]')) {
+    stockProduct = el.value;
+    render();
   } else if (el.matches('[data-day]') && el.value) {
     filter.day = el.value;
     selection.clear();
@@ -767,6 +833,9 @@ window.addEventListener('hashchange', () => {
   drawer = false;
   selection.clear();
   contentTab = '';
+  stockTab = 'available';
+  stockProduct = '';
+  stockType = '';
   tiktokPreviewId = undefined;
   render();
   window.scrollTo(0,0);
@@ -791,6 +860,7 @@ setInterval(() => {
   const active = document.activeElement;
   if (active?.closest('form') || active?.matches('input,textarea,select,iframe') || document.querySelector('#links')?.value) return;
   if (owner() && route() === 'pengaturan') return;
+  if (route() === 'stok') return;
   const hasPreview = Boolean(shell.querySelector('#tiktok-preview'));
   if (hasPreview && tiktokPlaying) return;
   refresh(true,hasPreview).catch(error => say(error.message,true));

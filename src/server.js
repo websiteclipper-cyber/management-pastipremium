@@ -13,7 +13,7 @@ import { resolveTikTokVideoId } from './tiktok-preview.js';
 import {
   RequestError, requireValue, clean, integer, appState, attendanceAction, submitLinks, resubmit,
   reviewVideos, addBlocker, resolveBlocker, requestCorrection, decideCorrection, recordPayment, findActiveEmployee, archiveEmployee,
-  addDailyRequest, decideDailyRequest,
+  addDailyRequest, decideDailyRequest, addStock, sendStockSlot, returnStockSlot, archiveStockAccount,
 } from './operations.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -340,6 +340,13 @@ export async function createApp(options = {}) {
         return json(res, { ok: true });
       }
       if (path === '/api/daily-requests') return json(res, await addDailyRequest(db, user, data));
+      if (path === '/api/stock') return json(res, await addStock(db, user, data), 201);
+      const sendSlot = path.match(/^\/api\/stock\/(\d+)\/send$/);
+      if (sendSlot) return json(res, await sendStockSlot(db, user, Number(sendSlot[1]), data));
+      const returnSlot = path.match(/^\/api\/stock\/slots\/(\d+)\/return$/);
+      if (returnSlot) return json(res, await returnStockSlot(db, user, Number(returnSlot[1])));
+      const archiveStock = path.match(/^\/api\/stock\/(\d+)\/archive$/);
+      if (archiveStock) return json(res, await archiveStockAccount(db, user, Number(archiveStock[1])));
       if (user.role === 'employee') {
         if (path === '/api/attendance') return json(res, await attendanceAction(db, user, data));
         if (path === '/api/videos') return json(res, await submitLinks(db, user, data));

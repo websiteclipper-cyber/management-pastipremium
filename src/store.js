@@ -89,6 +89,21 @@ export function openStore(path) {
       id INTEGER PRIMARY KEY, actor_id INTEGER NOT NULL REFERENCES users(id), action TEXT NOT NULL,
       entity TEXT NOT NULL, entity_id INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS stock_accounts (
+      id INTEGER PRIMARY KEY, product TEXT NOT NULL, type TEXT NOT NULL CHECK (type IN ('private','sharing')),
+      email TEXT NOT NULL, password TEXT NOT NULL, twofa TEXT NOT NULL DEFAULT '',
+      capacity INTEGER NOT NULL CHECK (capacity >= 1), note TEXT, created_at INTEGER NOT NULL,
+      added_by INTEGER NOT NULL REFERENCES users(id), archived_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS stock_account_active ON stock_accounts(product) WHERE archived_at IS NULL;
+    CREATE TABLE IF NOT EXISTS stock_slots (
+      id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES stock_accounts(id),
+      status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available','sent')),
+      buyer TEXT, sent_at INTEGER, sent_by INTEGER REFERENCES users(id),
+      CHECK ((status='available' AND sent_at IS NULL AND sent_by IS NULL)
+        OR (status='sent' AND sent_at IS NOT NULL AND sent_by IS NOT NULL))
+    );
+    CREATE INDEX IF NOT EXISTS stock_slot_account ON stock_slots(account_id, status);
   `);
   if (!db.prepare('PRAGMA table_info(videos)').all().some(column => column.name === 'bonus_reason')) {
     db.exec('ALTER TABLE videos ADD COLUMN bonus_reason TEXT');
@@ -184,5 +199,20 @@ export async function seedDemo(db, now = Date.now()) {
     }
     await tx.run('INSERT INTO blockers(shift_id,kind,note,created_at) VALUES (?,?,?,?)',
       n, 'Bahan konten belum tersedia', 'Menunggu foto produk untuk beberapa video.', now - 17 * minute);
+    const stockInsert = `
+      INSERT INTO stock_accounts(product,type,email,password,twofa,capacity,note,created_at,added_by)
+      VALUES (?,?,?,?,?,?,?,?,?)
+    `;
+    const seedStock = async (product, type, email, password, twofa, capacity, sold) => {
+      const id = await tx.insert(stockInsert, product, type, email, password, twofa, capacity, null, now - 60 * minute, owner);
+      for (let i = 0; i < capacity; i++) {
+        const sent = i < sold;
+        await tx.run('INSERT INTO stock_slots(account_id,status,buyer,sent_at,sent_by) VALUES (?,?,?,?,?)',
+          id, sent ? 'sent' : 'available', sent ? 'Pembeli ' + (i + 1) : null, sent ? now - (i + 1) * 30 * minute : null, sent ? owner : null);
+      }
+    };
+    await seedStock('Netflix', 'sharing', 'netflix.share01@mail.com', 'NetflixShare#2026', 'JBSW Y3DP EHPK 3PXP', 5, 2);
+    await seedStock('Canva Pro', 'private', 'canva.stok01@mail.com', 'CanvaPro!2026', '', 1, 0);
+    await seedStock('ChatGPT Plus', 'private', 'gpt.stok01@mail.com', 'GptPlus!2026', '729104', 1, 1);
   });
 }
