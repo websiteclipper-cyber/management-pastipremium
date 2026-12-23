@@ -70,8 +70,36 @@ const videoSelect = `
   LEFT JOIN payments p ON p.id=v.payment_id LEFT JOIN users reviewer ON reviewer.id=v.reviewer_id
 `;
 
-export function appState(db, user, params, now = Date.now()) {
-  return db.read(tx => readState(tx, user, params, now));
+export async function appState(db, user, params, now = Date.now()) {
+  const state = await db.read(tx => readState(tx, user, params, now));
+  return { ...state, ...await readStock(db) };
+}
+
+// Best-effort and isolated in its own transaction: if the stock tables are not
+// migrated yet, degrade to an empty stock instead of failing the whole app.
+async function readStock(db) {
+  try {
+    return await db.read(async tx => ({
+      stock: await tx.all(`
+        SELECT a.id, a.product, a.type, a.email, a.password, a.twofa, a.capacity, a.note, a.created_at,
+          COALESCE(SUM(CASE WHEN s.status='available' THEN 1 ELSE 0 END),0) AS available,
+          COALESCE(SUM(CASE WHEN s.status='sent' THEN 1 ELSE 0 END),0) AS sent
+        FROM stock_accounts a LEFT JOIN stock_slots s ON s.account_id=a.id
+        WHERE a.archived_at IS NULL
+        GROUP BY a.id
+        ORDER BY a.product, a.created_at DESC, a.id DESC
+      `),
+      stockSlots: await tx.all(`
+        SELECT s.id, s.account_id, s.status, s.buyer, s.sent_at, u.name AS sent_by
+        FROM stock_slots s JOIN stock_accounts a ON a.id=s.account_id LEFT JOIN users u ON u.id=s.sent_by
+        WHERE a.archived_at IS NULL
+        ORDER BY s.sent_at DESC, s.id DESC
+      `),
+    }));
+  } catch (error) {
+    console.error('Gagal memuat stok akun:', error?.code || error?.message || error);
+    return { stock: [], stockSlots: [] };
+  }
 }
 
 async function readState(db, user, params, now) {
@@ -129,23 +157,8 @@ async function readState(db, user, params, now) {
   ` + (owner ? '' : ' AND r.user_id=?') + ' ORDER BY COALESCE(r.reviewed_at, r.created_at) DESC, r.id DESC',
   ...[from, to, day, today, active?.day ?? today, now - 30 * dayLength], ...(owner ? [] : [user.id]));
   const notifications = await db.all('SELECT id,title,body,route,created_at,read_at FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 40', user.id);
-  const stock = await db.all(`
-    SELECT a.id, a.product, a.type, a.email, a.password, a.twofa, a.capacity, a.note, a.created_at,
-      COALESCE(SUM(CASE WHEN s.status='available' THEN 1 ELSE 0 END),0) AS available,
-      COALESCE(SUM(CASE WHEN s.status='sent' THEN 1 ELSE 0 END),0) AS sent
-    FROM stock_accounts a LEFT JOIN stock_slots s ON s.account_id=a.id
-    WHERE a.archived_at IS NULL
-    GROUP BY a.id
-    ORDER BY a.product, a.created_at DESC, a.id DESC
-  `);
-  const stockSlots = await db.all(`
-    SELECT s.id, s.account_id, s.status, s.buyer, s.sent_at, u.name AS sent_by
-    FROM stock_slots s JOIN stock_accounts a ON a.id=s.account_id LEFT JOIN users u ON u.id=s.sent_by
-    WHERE a.archived_at IS NULL
-    ORDER BY s.sent_at DESC, s.id DESC
-  `);
   return { today, day, from, to, now, settings, team, formerTeam, attendance, active, history, videos, totals, bonusVideos, payments, blockers, corrections,
-    dailyRequests, notifications, stock, stockSlots, expectedDay: isWorkday(day, settings), yesterday: workday(now - dayLength),
+    dailyRequests, notifications, expectedDay: isWorkday(day, settings), yesterday: workday(now - dayLength),
   };
 }
 
