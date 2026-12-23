@@ -547,6 +547,17 @@ for (const [name, open] of backends) {
     const saved = await db.get("SELECT email,password,twofa FROM stock_accounts WHERE product='Spotify'");
     assert.deepEqual([saved.email, saved.password, saved.twofa], ['tab@mail.com', 'pa|ss', '123 456']);
   });
+
+  test(`keeps the rest of the app loading when stock tables are missing (${name})`, async t => {
+    const db = await fixture(t, open);
+    await db.run('DROP TABLE stock_slots');
+    await db.run('DROP TABLE stock_accounts');
+    const state = await appState(db, owner, new URLSearchParams(), start);
+    assert.deepEqual(state.stock, []);
+    assert.deepEqual(state.stockSlots, []);
+    assert.ok(Array.isArray(state.attendance));
+    assert.equal(state.settings.name, 'Ruang Kerja');
+  });
 }
 
 test('uses the Gmail OAuth grant to send a plain-text recovery link', async () => {
