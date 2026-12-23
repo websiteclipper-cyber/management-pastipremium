@@ -402,6 +402,73 @@ export function settingsView(s) {
     </form></section>`;
 }
 
+const copyBtn = (value, label) => `<button type="button" class="icon-button cred-copy" data-act="copy" data-copy="${escape(value)}" aria-label="Salin ${label}" title="Salin ${label}">${icon('copy')}</button>`;
+
+function credRows(a) {
+  const combined = 'Email: ' + a.email + '\nPassword: ' + a.password + (a.twofa ? '\n2FA: ' + a.twofa : '');
+  const secret = (label, value) => `<div class="cred-row"><span class="cred-label">${label}</span>
+    <code class="cred-val" data-secret data-value="${escape(value)}">••••••••</code>${copyBtn(value, label.toLowerCase())}</div>`;
+  return `<div class="cred-rows">
+    <div class="cred-row"><span class="cred-label">Email</span><code class="cred-val">${escape(a.email)}</code>${copyBtn(a.email, 'email')}</div>
+    ${secret('Password', a.password)}
+    ${a.twofa ? secret('2FA', a.twofa) : ''}
+    <button type="button" class="button secondary cred-copy-all" data-act="copy" data-copy="${escape(combined)}">${icon('copy')}<span>Salin semua</span></button>
+  </div>`;
+}
+
+function stockCard(a, foot) {
+  const typeBadge = `<span class="badge ${a.type === 'sharing' ? 'purple' : 'blue'}"><span></span>${a.type === 'sharing' ? 'Sharing' : 'Private'}</span>`;
+  return `<article class="panel stock-card" data-card>
+    <div class="stock-card-head"><div class="stock-card-title"><strong>${escape(a.product)}</strong>${typeBadge}</div>
+      <button type="button" class="button quiet-button stock-reveal" data-act="reveal-card" aria-pressed="false">${icon('eye')}<span>Lihat</span></button></div>
+    ${credRows(a)}${foot}</article>`;
+}
+
+export function stockView(s, owner, view) {
+  const { tab, product, type } = view;
+  const products = [...new Set(s.stock.map(a => a.product))].sort((a, b) => a.localeCompare(b, 'id'));
+  const accounts = s.stock.filter(a => (!product || a.product === product) && (!type || a.type === type));
+  const totalAvailable = s.stock.reduce((n, a) => n + a.available, 0);
+  const totalSent = s.stock.reduce((n, a) => n + a.sent, 0);
+  const sentByAccount = new Map();
+  for (const slot of s.stockSlots) {
+    if (slot.status !== 'sent') continue;
+    if (!sentByAccount.has(slot.account_id)) sentByAccount.set(slot.account_id, []);
+    sentByAccount.get(slot.account_id).push(slot);
+  }
+  const availableFoot = a => `<div class="stock-card-foot">
+    <span class="quiet">${a.type === 'sharing' ? a.available + ' dari ' + a.capacity + ' slot tersedia' : 'Siap dikirim'}</span>
+    <div class="stock-actions">${button('Tandai terkirim', 'paper-plane-tilt', 'send-stock', 'primary', 'data-id="' + a.id + '"')}
+      ${owner ? button('Hapus', 'trash', 'archive-stock', 'remove-button', 'data-id="' + a.id + '" aria-label="Hapus ' + escape(a.product) + '"') : ''}</div></div>`;
+  const sentFoot = a => `<div class="sent-list">${(sentByAccount.get(a.id) || []).map(slot => `<div class="sent-item">
+    <div><strong>${slot.buyer ? escape(slot.buyer) : 'Tanpa catatan pembeli'}</strong>
+      <small>${dateLabel(slot.sent_at)} · ${clockLabel(slot.sent_at)} WIB${slot.sent_by ? ' · oleh ' + escape(slot.sent_by) : ''}</small></div>
+    ${button('Kembalikan', 'arrow-counter-clockwise', 'return-stock', 'quiet-button', 'data-id="' + slot.id + '"')}</div>`).join('')}</div>`;
+  const shown = tab === 'available' ? accounts.filter(a => a.available > 0) : accounts.filter(a => a.sent > 0);
+  const cards = shown.map(a => stockCard(a, tab === 'available' ? availableFoot(a) : sentFoot(a))).join('');
+  const list = cards ? `<div class="stock-grid">${cards}</div>`
+    : tab === 'available'
+      ? empty('vault', 'Belum ada akun siap dikirim', s.stock.length ? 'Tidak ada stok untuk filter ini, atau semuanya sudah terkirim.' : 'Tekan Tambah akun untuk mulai mengisi stok.')
+      : empty('paper-plane-tilt', 'Belum ada akun terkirim', 'Slot yang kamu tandai terkirim akan muncul di sini.');
+  const segments = [['', 'Semua'], ['private', 'Private'], ['sharing', 'Sharing']];
+  return pageHead('Stok akun', 'Kelola akun jualan: private dan sharing, yang belum dan sudah dikirim ke pembeli.',
+    button('Tambah akun', 'plus', 'add-stock', 'primary'))
+    + `<div class="metrics">
+      ${metric('Slot tersedia', totalAvailable, 'Siap dikirim ke pembeli', 'vault', 'mint')}
+      ${metric('Sudah terkirim', totalSent, 'Slot yang sudah diberikan', 'paper-plane-tilt', 'blue')}
+      ${metric('Produk aktif', products.length, 'Jenis akun di stok', 'squares-four', 'purple')}
+    </div>
+    <section class="panel"><div class="panel-head"><div><h2>Daftar stok</h2><p>Password dan 2FA disembunyikan sampai kamu menekan Lihat.</p></div>
+      <div class="stock-filter"><label class="sr-only" for="stock-product-filter">Produk</label>
+        <select id="stock-product-filter" data-stock-product><option value="">Semua produk</option>
+          ${products.map(p => `<option value="${escape(p)}" ${p === product ? 'selected' : ''}>${escape(p)}</option>`).join('')}</select>
+        <div class="segmented">${segments.map(([value, label]) => `<button type="button" class="seg ${type === value ? 'active' : ''}" data-act="stock-type" data-type="${value}">${label}</button>`).join('')}</div>
+      </div></div>
+      <div class="tab-row"><button type="button" class="tab ${tab === 'available' ? 'active' : ''}" data-act="stock-tab" data-tab="available">Belum dikirim</button>
+        <button type="button" class="tab ${tab === 'sent' ? 'active' : ''}" data-act="stock-tab" data-tab="sent">Sudah dikirim</button></div>
+      ${list}</section>`;
+}
+
 export function sopView(s) {
   const parts = [
     ['sign-in','Mulai kerja','Check-in saat benar-benar mulai. Target durasi saat ini ' + duration(s.settings.minutes * 60_000) + ' efektif. Gunakan tombol istirahat dan lanjut saat mengambil jeda.'],

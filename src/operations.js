@@ -129,8 +129,23 @@ async function readState(db, user, params, now) {
   ` + (owner ? '' : ' AND r.user_id=?') + ' ORDER BY COALESCE(r.reviewed_at, r.created_at) DESC, r.id DESC',
   ...[from, to, day, today, active?.day ?? today, now - 30 * dayLength], ...(owner ? [] : [user.id]));
   const notifications = await db.all('SELECT id,title,body,route,created_at,read_at FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 40', user.id);
+  const stock = await db.all(`
+    SELECT a.id, a.product, a.type, a.email, a.password, a.twofa, a.capacity, a.note, a.created_at,
+      COALESCE(SUM(CASE WHEN s.status='available' THEN 1 ELSE 0 END),0) AS available,
+      COALESCE(SUM(CASE WHEN s.status='sent' THEN 1 ELSE 0 END),0) AS sent
+    FROM stock_accounts a LEFT JOIN stock_slots s ON s.account_id=a.id
+    WHERE a.archived_at IS NULL
+    GROUP BY a.id
+    ORDER BY a.product, a.created_at DESC, a.id DESC
+  `);
+  const stockSlots = await db.all(`
+    SELECT s.id, s.account_id, s.status, s.buyer, s.sent_at, u.name AS sent_by
+    FROM stock_slots s JOIN stock_accounts a ON a.id=s.account_id LEFT JOIN users u ON u.id=s.sent_by
+    WHERE a.archived_at IS NULL
+    ORDER BY s.sent_at DESC, s.id DESC
+  `);
   return { today, day, from, to, now, settings, team, formerTeam, attendance, active, history, videos, totals, bonusVideos, payments, blockers, corrections,
-    dailyRequests, notifications, expectedDay: isWorkday(day, settings), yesterday: workday(now - dayLength),
+    dailyRequests, notifications, stock, stockSlots, expectedDay: isWorkday(day, settings), yesterday: workday(now - dayLength),
   };
 }
 
@@ -453,5 +468,91 @@ export async function recordPayment(db, user, data, now = Date.now()) {
     await notify(tx, userId, 'payment:' + id, 'Insentif ditandai sudah dibayar',
       'Pembayaran ' + videos.length + ' video tambahan telah dicatat.', 'insentif', now);
     return { id, amount };
+  });
+}
+
+const stockTypes = ['private', 'sharing'];
+
+function parseAccountLine(line) {
+  const separator = ['|', '\t', ';', ','].find(char => line.includes(char));
+  const parts = (separator ? line.split(separator) : line.split(/\s+/)).map(part => part.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  const email = parts[0].slice(0, 200);
+  const password = parts[1].slice(0, 200);
+  const twofa = parts.slice(2).join(' ').slice(0, 300);
+  if (!email || !password) return null;
+  return { email, password, twofa };
+}
+
+export async function addStock(db, user, data, now = Date.now()) {
+  requireValue(user.role === 'owner' || user.role === 'employee', 'Akses ditolak.', 403);
+  const product = clean(data.product, 60);
+  const type = data.type;
+  const note = clean(data.note, 200);
+  requireValue(product.length >= 1, 'Isi nama produk akun.');
+  requireValue(stockTypes.includes(type), 'Pilih jenis akun private atau sharing.');
+  const capacity = type === 'sharing' ? data.capacity : 1;
+  requireValue(integer(capacity, 1, 100), 'Kapasitas slot sharing harus bilangan bulat 1–100.');
+  requireValue(typeof data.lines === 'string' && data.lines.length <= 100_000, 'Masukkan data akun.');
+  const lines = data.lines.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  requireValue(lines.length > 0 && lines.length <= 200, 'Masukkan antara 1 dan 200 akun sekali tambah.');
+  return db.transaction(async tx => {
+    const errors = [];
+    let inserted = 0;
+    for (const [index, line] of lines.entries()) {
+      const parsed = parseAccountLine(line);
+      if (!parsed) {
+        errors.push({ line: index + 1, input: line.slice(0, 120), message: 'Format minimal email dan password.' });
+        continue;
+      }
+      const accountId = await tx.insert(`
+        INSERT INTO stock_accounts(product,type,email,password,twofa,capacity,note,created_at,added_by)
+        VALUES(?,?,?,?,?,?,?,?,?)
+      `, product, type, parsed.email, parsed.password, parsed.twofa, capacity, note || null, now, user.id);
+      for (let slot = 0; slot < capacity; slot++) {
+        await tx.run('INSERT INTO stock_slots(account_id,status) VALUES(?,?)', accountId, 'available');
+      }
+      inserted++;
+    }
+    if (inserted) await audit(tx, user, 'add_stock', 'stock', inserted, { product, type, capacity, count: inserted });
+    return { inserted, errors };
+  });
+}
+
+export async function sendStockSlot(db, user, accountId, data, now = Date.now()) {
+  requireValue(integer(accountId, 1, Number.MAX_SAFE_INTEGER), 'Akun stok tidak ditemukan.', 404);
+  const buyer = clean(data.buyer, 120);
+  return db.transaction(async tx => {
+    const account = await tx.get('SELECT id FROM stock_accounts WHERE id=? AND archived_at IS NULL', accountId);
+    requireValue(account, 'Akun stok tidak ditemukan.', 404);
+    const slot = await tx.get("SELECT id FROM stock_slots WHERE account_id=? AND status='available' ORDER BY id LIMIT 1", accountId);
+    requireValue(slot, 'Tidak ada slot tersedia untuk akun ini.', 409);
+    await tx.run("UPDATE stock_slots SET status='sent',buyer=?,sent_at=?,sent_by=? WHERE id=?", buyer || null, now, user.id, slot.id);
+    await audit(tx, user, 'send_stock_slot', 'stock_slot', slot.id, { accountId, buyer });
+    return { id: slot.id };
+  });
+}
+
+export async function returnStockSlot(db, user, id, now = Date.now()) {
+  requireValue(integer(id, 1, Number.MAX_SAFE_INTEGER), 'Slot tidak ditemukan.', 404);
+  return db.transaction(async tx => {
+    const slot = await tx.get(`SELECT s.id, s.status FROM stock_slots s
+      JOIN stock_accounts a ON a.id=s.account_id WHERE s.id=? AND a.archived_at IS NULL`, id);
+    requireValue(slot?.status === 'sent', 'Slot ini belum dikirim atau tidak ditemukan.', 409);
+    await tx.run("UPDATE stock_slots SET status='available',buyer=NULL,sent_at=NULL,sent_by=NULL WHERE id=?", id);
+    await audit(tx, user, 'return_stock_slot', 'stock_slot', id, {});
+    return { id };
+  });
+}
+
+export async function archiveStockAccount(db, user, id, now = Date.now()) {
+  requireValue(user.role === 'owner', 'Hanya owner yang dapat menghapus akun stok.', 403);
+  requireValue(integer(id, 1, Number.MAX_SAFE_INTEGER), 'Akun stok tidak ditemukan.', 404);
+  return db.transaction(async tx => {
+    const account = await tx.get('SELECT id,product FROM stock_accounts WHERE id=? AND archived_at IS NULL', id);
+    requireValue(account, 'Akun stok tidak ditemukan.', 404);
+    await tx.run('UPDATE stock_accounts SET archived_at=? WHERE id=?', now, id);
+    await audit(tx, user, 'archive_stock', 'stock', id, { product: account.product });
+    return { id };
   });
 }

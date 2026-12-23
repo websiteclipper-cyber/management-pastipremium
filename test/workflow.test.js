@@ -11,10 +11,11 @@ import {
   attendanceAction, requestCorrection, decideCorrection, addBlocker, resolveBlocker,
   submitLinks, resubmit, reviewVideos, recordPayment, appState,
   addDailyRequest, decideDailyRequest,
+  addStock, sendStockSlot, returnStockSlot, archiveStockAccount,
 } from '../src/operations.js';
 import { deliverPush, scheduleReminders, validSubscription } from '../src/reminders.js';
 import { gmailRecoveryMailer } from '../src/recovery-email.js';
-import { attendanceEntries, attendanceView, contentView, dailyPlan, dailyRequestsView, incentiveView } from '../public/views.js';
+import { attendanceEntries, attendanceView, contentView, dailyPlan, dailyRequestsView, incentiveView, stockView } from '../public/views.js';
 import { resolveTikTokVideoId } from '../src/tiktok-preview.js';
 import vercelHandler from '../api/index.js';
 
@@ -480,6 +481,55 @@ for (const [name, open] of backends) {
     assert.equal((await post('recover-password',{code,username:'owner',password:'AnotherTesting123'})).status,403);
     assert.equal((await post('login',{username:'owner',password:'UpdatedTesting123'})).status,200);
     assert.equal((await getSetting(db,'owner_email_recovery')).email,email);
+  });
+
+  test(`tracks private and sharing stock across slots, sending, and return (${name})`, async t => {
+    const db = await fixture(t, open);
+    const bulk = await addStock(db, owner, {
+      product: 'Netflix', type: 'sharing', capacity: 3,
+      lines: 'a@mail.com | pass1 | 2fa one\nb@mail.com,pass2\nbaris-tanpa-pemisah-dan-password',
+    }, start);
+    assert.equal(bulk.inserted, 2);
+    assert.equal(bulk.errors.length, 1);
+    assert.equal(bulk.errors[0].line, 3);
+    await addStock(db, employee, { product: 'Canva', type: 'private', capacity: 9, lines: 'c@mail.com passC' }, start);
+
+    assert.equal((await db.get('SELECT COUNT(*) AS n FROM stock_slots')).n, 3 + 3 + 1);
+    const accountA = await db.get("SELECT id,capacity,twofa FROM stock_accounts WHERE email='a@mail.com'");
+    assert.equal(accountA.twofa, '2fa one');
+    assert.equal((await db.get("SELECT capacity FROM stock_accounts WHERE email='c@mail.com'")).capacity, 1);
+
+    const params = new URLSearchParams();
+    let state = await appState(db, owner, params, start);
+    assert.equal(state.stock.length, 3);
+    let netflixA = state.stock.find(a => a.id === accountA.id);
+    assert.equal(netflixA.type, 'sharing');
+    assert.equal(netflixA.available, 3);
+    assert.equal(netflixA.sent, 0);
+
+    const sent = await sendStockSlot(db, employee, accountA.id, { buyer: 'Budi' }, start + minute);
+    state = await appState(db, owner, params, start + minute);
+    netflixA = state.stock.find(a => a.id === accountA.id);
+    assert.equal(netflixA.available, 2);
+    assert.equal(netflixA.sent, 1);
+    const sentSlot = state.stockSlots.find(s => s.id === sent.id);
+    assert.equal(sentSlot.status, 'sent');
+    assert.equal(sentSlot.buyer, 'Budi');
+    assert.equal(sentSlot.sent_by, 'Nadia');
+    assert.match(stockView(state, true, { tab: 'sent', product: '', type: '' }), /Budi/);
+    assert.match(stockView(state, true, { tab: 'available', product: 'Netflix', type: 'sharing' }), /Netflix/);
+
+    await assert.rejects(returnStockSlot(db, owner, sent.id + 999, start + 2 * minute), /tidak ditemukan/i);
+    await returnStockSlot(db, owner, sent.id, start + 2 * minute);
+    netflixA = (await appState(db, owner, params, start + 2 * minute)).stock.find(a => a.id === accountA.id);
+    assert.equal(netflixA.available, 3);
+    assert.equal(netflixA.sent, 0);
+
+    await assert.rejects(archiveStockAccount(db, employee, accountA.id, start + 3 * minute), /owner/i);
+    await archiveStockAccount(db, owner, accountA.id, start + 3 * minute);
+    state = await appState(db, employee, params, start + 3 * minute);
+    assert.equal(state.stock.find(a => a.id === accountA.id), undefined);
+    assert.equal(state.stock.length, 2);
   });
 }
 
