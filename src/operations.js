@@ -474,12 +474,20 @@ export async function recordPayment(db, user, data, now = Date.now()) {
 const stockTypes = ['private', 'sharing'];
 
 function parseAccountLine(line) {
-  const separator = ['|', '\t', ';', ','].find(char => line.includes(char));
-  const parts = (separator ? line.split(separator) : line.split(/\s+/)).map(part => part.trim()).filter(Boolean);
-  if (parts.length < 2) return null;
-  const email = parts[0].slice(0, 200);
-  const password = parts[1].slice(0, 200);
-  const twofa = parts.slice(2).join(' ').slice(0, 300);
+  // Pick the delimiter that appears most often so a stray separator inside a
+  // field (for example a '|' inside a password) does not win over the real one.
+  let separator = null;
+  let best = 0;
+  for (const char of ['\t', '|', ';', ',']) {
+    const count = line.split(char).length - 1;
+    if (count > best) { best = count; separator = char; }
+  }
+  // Keep empty fields in place so an empty email or password is rejected
+  // instead of silently shifting later values into the wrong column.
+  const parts = (separator ? line.split(separator) : line.split(/\s+/)).map(part => part.trim());
+  const email = (parts[0] ?? '').slice(0, 200);
+  const password = (parts[1] ?? '').slice(0, 200);
+  const twofa = parts.slice(2).join(' ').trim().slice(0, 300);
   if (!email || !password) return null;
   return { email, password, twofa };
 }

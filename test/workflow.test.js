@@ -531,6 +531,22 @@ for (const [name, open] of backends) {
     assert.equal(state.stock.find(a => a.id === accountA.id), undefined);
     assert.equal(state.stock.length, 2);
   });
+
+  test(`parses stock paste by the dominant delimiter and rejects shifted columns (${name})`, async t => {
+    const db = await fixture(t, open);
+    const result = await addStock(db, owner, {
+      product: 'Spotify', type: 'private', capacity: 1,
+      lines: [
+        'tab@mail.com\tpa|ss\t123 456', // tab line whose password holds a '|'
+        '|nomail@mail.com|999',         // empty email must be rejected
+        'nopass@mail.com||888',         // empty password must be rejected
+      ].join('\n'),
+    }, start);
+    assert.equal(result.inserted, 1);
+    assert.deepEqual(result.errors.map(e => e.line), [2, 3]);
+    const saved = await db.get("SELECT email,password,twofa FROM stock_accounts WHERE product='Spotify'");
+    assert.deepEqual([saved.email, saved.password, saved.twofa], ['tab@mail.com', 'pa|ss', '123 456']);
+  });
 }
 
 test('uses the Gmail OAuth grant to send a plain-text recovery link', async () => {
