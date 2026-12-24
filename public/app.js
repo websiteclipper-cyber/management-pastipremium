@@ -584,12 +584,12 @@ const actions = {
   'export-bonus': () => exportCsv('bonus'),
   'add-stock': () => {
     const products = [...new Set(data.stock.map(a => a.product))];
-    modal('Tambah stok akun','Satu akun per baris. Pisahkan email, password, dan 2FA dengan tanda | (bisa juga tab atau koma). 2FA boleh dikosongkan.','add-stock',
+    modal('Tambah stok akun','Satu akun per baris. Pisahkan email, password, 2FA, dan link HTTP dengan ---- (bisa juga tab, |, atau koma). 2FA dan link HTTP boleh dikosongkan.','add-stock',
       `<label>Produk<input name="product" type="text" list="stock-products" maxlength="60" required placeholder="mis. Netflix, Canva Pro"></label>
       <datalist id="stock-products">${products.map(p => `<option value="${escape(p)}"></option>`).join('')}</datalist>
       <label>Jenis akun<select name="type"><option value="private">Private · 1 akun untuk 1 pembeli</option><option value="sharing">Sharing · 1 akun untuk beberapa slot</option></select></label>
       <label data-capacity-field hidden>Jumlah slot per akun sharing<input name="capacity" type="number" min="1" max="100" value="5"></label>
-      <label>Daftar akun<textarea name="lines" rows="6" maxlength="100000" required placeholder="email | password | 2FA"></textarea></label>
+      <label>Daftar akun<textarea name="lines" rows="6" maxlength="100000" required placeholder="email----password----2FA----http://..."></textarea></label>
       ${area('Catatan (opsional)','note')}`,'Tambah akun');
   },
   'send-stock': el => {

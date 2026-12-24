@@ -538,14 +538,20 @@ for (const [name, open] of backends) {
       product: 'Spotify', type: 'private', capacity: 1,
       lines: [
         'tab@mail.com\tpa|ss\t123 456', // tab line whose password holds a '|'
+        'dash@mail.com----pw2----SECRET2FA----http://10.0.0.1:28017/getcode?id=dash', // ---- with optional HTTP link
+        'nolink@mail.com----pw3----NOCODE', // ---- line without the optional HTTP link
         '|nomail@mail.com|999',         // empty email must be rejected
         'nopass@mail.com||888',         // empty password must be rejected
       ].join('\n'),
     }, start);
-    assert.equal(result.inserted, 1);
-    assert.deepEqual(result.errors.map(e => e.line), [2, 3]);
-    const saved = await db.get("SELECT email,password,twofa FROM stock_accounts WHERE product='Spotify'");
-    assert.deepEqual([saved.email, saved.password, saved.twofa], ['tab@mail.com', 'pa|ss', '123 456']);
+    assert.equal(result.inserted, 3);
+    assert.deepEqual(result.errors.map(e => e.line), [4, 5]);
+    const saved = await db.get("SELECT email,password,twofa,code_url FROM stock_accounts WHERE email='tab@mail.com'");
+    assert.deepEqual([saved.email, saved.password, saved.twofa, saved.code_url], ['tab@mail.com', 'pa|ss', '123 456', null]);
+    const dash = await db.get("SELECT twofa,code_url FROM stock_accounts WHERE email='dash@mail.com'");
+    assert.deepEqual([dash.twofa, dash.code_url], ['SECRET2FA', 'http://10.0.0.1:28017/getcode?id=dash']);
+    const noLink = await db.get("SELECT twofa,code_url FROM stock_accounts WHERE email='nolink@mail.com'");
+    assert.deepEqual([noLink.twofa, noLink.code_url], ['NOCODE', null]);
   });
 
   test(`keeps the rest of the app loading when stock tables are missing (${name})`, async t => {
