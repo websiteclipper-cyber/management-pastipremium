@@ -91,7 +91,7 @@ export function openStore(path) {
     );
     CREATE TABLE IF NOT EXISTS stock_accounts (
       id INTEGER PRIMARY KEY, product TEXT NOT NULL, type TEXT NOT NULL CHECK (type IN ('private','sharing')),
-      email TEXT NOT NULL, password TEXT NOT NULL, twofa TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL, password TEXT NOT NULL, twofa TEXT NOT NULL DEFAULT '', code_url TEXT,
       capacity INTEGER NOT NULL CHECK (capacity >= 1), note TEXT, created_at INTEGER NOT NULL,
       added_by INTEGER NOT NULL REFERENCES users(id), archived_at INTEGER
     );

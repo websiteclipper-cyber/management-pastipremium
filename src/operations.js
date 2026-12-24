@@ -81,7 +81,7 @@ async function readStock(db) {
   try {
     return await db.read(async tx => ({
       stock: await tx.all(`
-        SELECT a.id, a.product, a.type, a.email, a.password, a.twofa, a.capacity, a.note, a.created_at,
+        SELECT a.id, a.product, a.type, a.email, a.password, a.twofa, a.code_url, a.capacity, a.note, a.created_at,
           COALESCE(SUM(CASE WHEN s.status='available' THEN 1 ELSE 0 END),0) AS available,
           COALESCE(SUM(CASE WHEN s.status='sent' THEN 1 ELSE 0 END),0) AS sent
         FROM stock_accounts a LEFT JOIN stock_slots s ON s.account_id=a.id
@@ -491,7 +491,7 @@ function parseAccountLine(line) {
   // field (for example a '|' inside a password) does not win over the real one.
   let separator = null;
   let best = 0;
-  for (const char of ['\t', '|', ';', ',']) {
+  for (const char of ['----', '\t', '|', ';', ',']) {
     const count = line.split(char).length - 1;
     if (count > best) { best = count; separator = char; }
   }
@@ -500,9 +500,15 @@ function parseAccountLine(line) {
   const parts = (separator ? line.split(separator) : line.split(/\s+/)).map(part => part.trim());
   const email = (parts[0] ?? '').slice(0, 200);
   const password = (parts[1] ?? '').slice(0, 200);
-  const twofa = parts.slice(2).join(' ').trim().slice(0, 300);
+  // The optional fourth field is an HTTP(S) link used to fetch the login code.
+  // Pull it from whichever later column carries it, keep only http/https so it
+  // is safe to render as a link, and leave the rest as the 2FA value.
+  const rest = parts.slice(2);
+  const urlIndex = rest.findIndex(part => /^https?:\/\//i.test(part));
+  const codeUrl = urlIndex >= 0 ? rest.splice(urlIndex, 1)[0].slice(0, 500) : '';
+  const twofa = rest.join(' ').trim().slice(0, 300);
   if (!email || !password) return null;
-  return { email, password, twofa };
+  return { email, password, twofa, codeUrl };
 }
 
 export async function addStock(db, user, data, now = Date.now()) {
@@ -527,9 +533,9 @@ export async function addStock(db, user, data, now = Date.now()) {
         continue;
       }
       const accountId = await tx.insert(`
-        INSERT INTO stock_accounts(product,type,email,password,twofa,capacity,note,created_at,added_by)
-        VALUES(?,?,?,?,?,?,?,?,?)
-      `, product, type, parsed.email, parsed.password, parsed.twofa, capacity, note || null, now, user.id);
+        INSERT INTO stock_accounts(product,type,email,password,twofa,code_url,capacity,note,created_at,added_by)
+        VALUES(?,?,?,?,?,?,?,?,?,?)
+      `, product, type, parsed.email, parsed.password, parsed.twofa, parsed.codeUrl || null, capacity, note || null, now, user.id);
       for (let slot = 0; slot < capacity; slot++) {
         await tx.run('INSERT INTO stock_slots(account_id,status) VALUES(?,?)', accountId, 'available');
       }

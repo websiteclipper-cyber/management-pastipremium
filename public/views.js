@@ -405,13 +405,14 @@ export function settingsView(s) {
 const copyBtn = (value, label) => `<button type="button" class="icon-button cred-copy" data-act="copy" data-copy="${escape(value)}" aria-label="Salin ${label}" title="Salin ${label}">${icon('copy')}</button>`;
 
 function credRows(a) {
-  const combined = 'Email: ' + a.email + '\nPassword: ' + a.password + (a.twofa ? '\n2FA: ' + a.twofa : '');
+  const combined = 'Email: ' + a.email + '\nPassword: ' + a.password + (a.twofa ? '\n2FA: ' + a.twofa : '') + (a.code_url ? '\nHTTP: ' + a.code_url : '');
   const secret = (label, value) => `<div class="cred-row"><span class="cred-label">${label}</span>
     <code class="cred-val" data-secret data-value="${escape(value)}">••••••••</code>${copyBtn(value, label.toLowerCase())}</div>`;
   return `<div class="cred-rows">
     <div class="cred-row"><span class="cred-label">Email</span><code class="cred-val">${escape(a.email)}</code>${copyBtn(a.email, 'email')}</div>
     ${secret('Password', a.password)}
     ${a.twofa ? secret('2FA', a.twofa) : ''}
+    ${a.code_url ? `<div class="cred-row"><span class="cred-label">HTTP</span><a class="cred-val cred-link" href="${escape(a.code_url)}" target="_blank" rel="noopener noreferrer">Buka link kode</a>${copyBtn(a.code_url, 'link HTTP')}</div>` : ''}
     <button type="button" class="button secondary cred-copy-all" data-act="copy" data-copy="${escape(combined)}">${icon('copy')}<span>Salin semua</span></button>
   </div>`;
 }

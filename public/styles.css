@@ -401,6 +401,7 @@ dialog::backdrop { background: #17352866; }
 .cred-row { display: flex; align-items: center; gap: 8px; background: #f6f9f6; border: 1px solid #e9efe9; border-radius: 9px; padding: 6px 8px; }
 .cred-label { flex: 0 0 64px; font-size: 10px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
 .cred-val { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, "Cascadia Code", Menlo, Consolas, monospace; font-size: 12px; color: var(--ink); }
+a.cred-link { color: var(--brand, #2a7); text-decoration: underline; cursor: pointer; }
 .cred-copy { flex: 0 0 auto; width: 30px; height: 30px; font-size: 15px; border-radius: 8px; }
 .cred-copy-all { margin-top: 2px; }
 .stock-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 9px; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 11px; margin-top: 1px; }
