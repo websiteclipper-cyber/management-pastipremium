@@ -1,7 +1,7 @@
 import {
   escape, icon, avatar, button, empty, rupiah, dateLabel, clockLabel, localInput, timer, duration, worked, submissionShift,
   ownerHome, employeeHome, attendanceView, contentView, incentiveView, employeesView, settingsView, sopView, stockView,
-  attendanceEntries, dailyPlan, dailyRequestsView, recapNotes, requestLabels, statusLabel,
+  attendanceEntries, dailyPlan, dailyRequestsView, payrollView, recapNotes, requestLabels, statusLabel,
 } from './views.js';
 import { bonusVideoIds, maxIncentiveAmount } from './video-incentives.js';
 import { tiktokPlayerOrigin, tiktokPreviewSource } from './tiktok.js';
@@ -11,16 +11,17 @@ const dialog = document.querySelector('#dialog');
 const toast = document.querySelector('#toast');
 const routes = {
   owner: [['ringkasan','squares-four','Ringkasan'], ['absensi','clock','Absensi'],
-    ['konten','video-camera','Konten'], ['insentif','wallet','Insentif'], ['pengajuan','clipboard-text','Pengajuan'], ['karyawan','users','Karyawan'],
+    ['konten','video-camera','Konten'], ['penghasilan','money','Penghasilan'], ['insentif','wallet','Insentif'], ['pengajuan','clipboard-text','Pengajuan'], ['karyawan','users','Karyawan'],
     ['stok','vault','Stok akun'],
     ['pengaturan','gear-six','Pengaturan'], ['sop','book-open','SOP kerja']],
   employee: [['hari-ini','house','Hari ini'], ['konten','video-camera','Konten saya'],
-    ['insentif','wallet','Insentif saya'], ['riwayat','clock-counter-clockwise','Riwayat kerja'],
+    ['penghasilan','money','Penghasilan saya'], ['insentif','wallet','Insentif saya'], ['riwayat','clock-counter-clockwise','Riwayat kerja'],
     ['pengajuan','clipboard-text','Pengajuan'], ['stok','vault','Stok akun'], ['sop','book-open','SOP kerja']],
 };
 let session;
 let data;
 let filter = {};
+let salaryMonth = '';
 let selection = new Set();
 let contentTab = '';
 let stockTab = 'available';
@@ -77,6 +78,7 @@ function say(message, isError = false) {
 async function refresh(repaint = true, preservePreview = false) {
   const id = ++refreshId;
   const params = new URLSearchParams(Object.entries(filter).filter(([, value]) => value));
+  if (route() === 'penghasilan') params.set('salaryMonth', salaryMonth || 'current');
   const next = await api('/state?' + params);
   if (id !== refreshId || !session.user || (preservePreview && tiktokPlaying)) return;
   const unchanged = preservePreview && data && Object.keys(next).every(key =>
@@ -89,6 +91,7 @@ async function refresh(repaint = true, preservePreview = false) {
 function resetContext() {
   data = undefined;
   filter = {};
+  salaryMonth = '';
   selection.clear();
   contentTab = '';
   stockTab = 'available';
@@ -190,7 +193,7 @@ function render() {
     absensi: () => attendanceView(data,true,session.user), riwayat: () => attendanceView(data,false,session.user),
     pengajuan: () => dailyRequestsView(data,owner()),
     konten: () => contentView(data,owner(),contentTab || (owner() ? 'pending' : 'day'),selection,session.user,tiktokPreviewId),
-    insentif: () => incentiveView(data,owner()), karyawan: () => employeesView(data),
+    penghasilan: () => payrollView(data,owner()), insentif: () => incentiveView(data,owner()), karyawan: () => employeesView(data),
     stok: () => stockView(data,owner(),{ tab: stockTab, product: stockProduct, type: stockType }),
     pengaturan: () => settingsView(data), sop: () => sopView(data),
   };
@@ -712,6 +715,8 @@ const forms = {
     const ids = data.bonusVideos.filter(v => v.user_id === id && !v.payment_id).map(v => v.id);
     return call('/payments',{userId:id,from:data.from,to:data.to,videoIds:ids,note:trim('note',fields)},'Pembayaran dicatat.');
   },
+  'payroll-schedule': fields => call('/payroll/schedule',{userId:Number(fields.get('userId')),
+    week:trim('week',fields),weekday:Number(fields.get('weekday'))},'Jadwal libur disimpan.'),
   settings: fields => call('/settings',{name:trim('name',fields),minutes:Number(fields.get('minutes')),target:Number(fields.get('target')),
     rate:Number(fields.get('rate')),days:fields.getAll('days').map(Number),cutoff:trim('cutoff',fields)},'Pengaturan disimpan.'),
   'submit-links': async fields => {
@@ -804,6 +809,9 @@ document.addEventListener('change', event => {
   } else if (el.matches('[data-day]') && el.value) {
     filter.day = el.value;
     selection.clear();
+    refresh().catch(error => say(error.message,true));
+  } else if (el.matches('[data-salary-month]')) {
+    salaryMonth = el.value;
     refresh().catch(error => say(error.message,true));
   } else if (el.matches('[data-select]')) {
     const id = Number(el.dataset.select);

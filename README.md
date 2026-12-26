@@ -29,6 +29,12 @@ Buka [setup owner](http://127.0.0.1:4318/) pada komputer server. Buat akun owner
 - Pemeriksaan otomatis mencakup format URL serta duplikat yang bisa dikenali. Owner tetap mengecek apakah video bisa dibuka, berasal dari akun penugasan, dan sesuai brief. Link pendek dari platform yang tidak bisa diidentifikasi perlu diperiksa saat review.
 - Status Dibayar dicatat setelah pembayaran oleh owner. Aplikasi menyimpan rincian video untuk setiap catatan pembayaran.
 
+## Penghasilan
+
+Karyawan atau owner bisa mengatur satu hari libur Senin–Jumat dari menu **Penghasilan**. Pilihan berlaku mulai minggu yang dipilih dan berulang sampai diubah. Pada hari terjadwal, jam mulai fleksibel dengan target 8 jam efektif.
+
+Tarif estimasi berasal dari Rp800.000 dibagi jam terjadwal pada bulan yang dipilih. Estimasi memakai absensi selesai atau hasil koreksi yang disetujui, dengan perhitungan sampai 8 jam per hari terjadwal. Menu **Insentif** mencatat bonus video dan pembayarannya.
+
 ## Vercel dan Supabase
 
 1. Terapkan migrasi di [supabase/migrations](supabase/migrations) sesuai urutan nama file sebelum deploy. Pada proyek yang sudah memakai aplikasi, terapkan migrasi baru yang belum tercatat saja. Migrasi membuat skema privat `ruang_kerja` untuk akses dari server. Skema ini tetap di luar daftar **Exposed schemas** pada Data API.

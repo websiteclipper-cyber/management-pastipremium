@@ -31,7 +31,7 @@ export const submissionShift = s => (s.attendance.find(a => a.day === s.day && !
 const states = {
   none: ['Belum masuk','gray'], done: ['Selesai','green'], short: ['Durasi kurang','orange'],
   missing: ['Perlu koreksi','orange'], break: ['Istirahat','orange'], working: ['Sedang bekerja','green'],
-  leave: ['Izin disetujui','green'], early_leave: ['Izin pulang awal','green'],
+  leave: ['Izin disetujui','green'], early_leave: ['Izin pulang awal','green'], rest: ['Libur mingguan','gray'],
   pending: ['Menunggu review','orange'], approved: ['Disetujui','green'], revision: ['Perlu revisi','orange'],
   rejected: ['Ditolak','red'], paid: ['Dibayar','green'],
 };
@@ -48,11 +48,12 @@ export function dailyPlan(s, userId, day, shift) {
   const early = approved.find(r => r.kind === 'early_leave');
   const adjustment = approved.find(r => r.kind === 'target');
   const excused = leave && (!shift || shift.provisional);
+  const rest = s.schedules?.[day]?.[userId] === new Date(day + 'T00:00:00Z').getUTCDay();
   const status = shiftStatus(shift, s.now);
   return {
-    status: excused ? 'leave' : status === 'short' && early ? 'early_leave' : status,
-    target: excused ? 0 : adjustment?.target ?? shift?.target ?? s.settings.target,
-    leave, early, adjustment,
+    status: !shift && rest ? 'rest' : excused ? 'leave' : status === 'short' && early ? 'early_leave' : status,
+    target: excused || (!shift && rest) ? 0 : adjustment?.target ?? shift?.target ?? s.settings.target,
+    leave, early, adjustment, rest,
   };
 }
 
@@ -179,6 +180,8 @@ export function ownerHome(s, user) {
 export function employeeHome(s, user) {
   const shift = s.active ?? s.attendance.find(a => a.day === s.today);
   const plan = dailyPlan(s, user.id, shift?.day ?? s.today, shift);
+  const scheduled = s.schedules?.[s.today]?.[user.id] != null;
+  const minutes = shift?.minutes ?? (scheduled ? s.salaryMinutes : s.settings.minutes);
   const ms = shift ? worked(shift,s.now) : 0;
   const target = plan.target;
   const approved = shift?.approved || 0;
@@ -196,13 +199,15 @@ export function employeeHome(s, user) {
     actions = pendingCorrection ? '<span class="quiet">Menunggu persetujuan koreksi</span>'
       : (shift.provisional ? button('Check-in','sign-in','check-in','primary') : '')
         + button('Ajukan koreksi','note-pencil','correct','secondary','data-id="' + shift.id + '"');
+  } else if (plan.rest) {
+    actions = '<a class="button secondary" href="#penghasilan">' + icon('calendar-blank') + 'Lihat jadwal</a>';
   }
   const description = shift && shift.day !== s.today ? 'Sesi dari ' + dateLabel(shift.day) + ' masih berlangsung.' : dateLabel(s.today,true) + ' · WIB';
   return pageHead('Hari ini', description, '<a class="button secondary" href="#pengajuan">' + icon('clipboard-text') + 'Pengajuan</a>' + button('Lapor kendala','flag','blocker','secondary'))
     + `<div class="employee-grid"><section class="panel time-panel">
       <div class="panel-head"><div><h2>Absensi kerja</h2><p>Halo, ${escape(user.name.split(' ')[0])}. Catat jam masuk dan pulangmu.</p></div>${badge(plan.status)}</div>
       <div class="work-time"><span>Durasi kerja efektif</span><strong id="live-timer" data-current-id="${shift?.id || ''}">${timer(ms)}</strong>
-        <small>Target ${duration((shift?.minutes ?? s.settings.minutes) * 60_000)}</small>${progress(Math.floor(ms / 60_000),shift?.minutes ?? s.settings.minutes)}</div>
+        <small>${plan.rest && !shift ? 'Libur terjadwal' : 'Target ' + duration(minutes * 60_000)}</small>${plan.rest && !shift ? '' : progress(Math.floor(ms / 60_000),minutes)}</div>
       <dl class="time-details"><div><dt>Jam masuk</dt><dd>${clockLabel(shift?.provisional ? null : shift?.start_at)}</dd></div>
         <div><dt>Istirahat</dt><dd id="live-break">${shift && !shift.provisional ? duration(shift.corrected_break == null ? shift.break_ms + (paused ? Math.max(0,(shift.detached_at ?? s.now) - paused) : 0) : shift.corrected_break * 60_000) : '—'}</dd></div>
         <div><dt>${shift?.end_at ? 'Jam pulang' : 'Perkiraan selesai'}</dt><dd>${paused ? 'Setelah lanjut' : clockLabel(shift?.end_at || estimated)}</dd></div></dl>
@@ -371,6 +376,70 @@ export function incentiveView(s, owner) {
       ${table(['Karyawan','Tanggal bayar','Periode asal','Video','Nominal','Catatan'],paidRows,empty('receipt','Belum ada pembayaran tercatat'))}</section>
     ${owner ? `<section class="panel section-gap"><div class="panel-head"><div><h2>Rincian video tambahan</h2><p>Telusuri link yang membentuk nominal insentif.</p></div></div>
      ${table(['Tanggal kerja','Karyawan','Video','Nominal','Status'],bonusRows,empty('video-camera','Belum ada video tambahan'))}</section>` : ''}`;
+}
+
+const salaryRate = value => 'Rp' + value.toLocaleString('id-ID', {
+  minimumFractionDigits: 2, maximumFractionDigits: 2,
+}) + '/jam';
+
+export function payrollView(s, owner) {
+  const title = owner ? 'Penghasilan tim' : 'Penghasilan saya';
+  if (!s.payroll) return pageHead(title,'Memuat rekap jam dan estimasi gaji.');
+
+  const { month, weeks, employees, monthlySalary, salaryMinutes } = s.payroll;
+  const active = employees.filter(employee => employee.active);
+  const ownEstimate = employees[0]?.estimate;
+  const dayOfWeek = new Date(s.today + 'T00:00:00Z').getUTCDay();
+  const nextDefault = dayOfWeek === 0 || dayOfWeek === 6;
+  const weekName = week => 'Mulai ' + dateLabel(week,true);
+  const emptyEstimate = empty('calendar-blank','Jadwal gaji belum tersedia untuk bulan ini',
+    'Simpan satu hari libur mingguan untuk mulai menghitung estimasi.');
+  const pickMonth = `<label class="date-picker">${icon('calendar-blank')}<span class="sr-only">Bulan gaji</span>
+    <input type="month" aria-label="Bulan gaji" data-salary-month value="${month}"></label>`;
+  const rows = employees.map(employee => {
+    const estimate = employee.estimate;
+    return `<tr><td><strong>${escape(employee.name)}</strong></td>
+      <td>${estimate ? duration(estimate.plannedMs,true) : '—'}</td>
+      <td>${estimate ? duration(estimate.creditedMs,true) : '—'}</td>
+      <td>${estimate ? salaryRate(estimate.hourlyRate) : '—'}</td>
+      <td><strong>${estimate ? rupiah(estimate.amount) : '—'}</strong></td></tr>`;
+  }).join('');
+  const dayRows = ownEstimate?.days.map(entry => {
+    const status = entry.rest ? 'Libur mingguan' : entry.actualMs != null ? 'Selesai'
+      : entry.open ? 'Menunggu check-out atau koreksi' : entry.day < s.today ? 'Belum ada absensi selesai' : 'Terjadwal';
+    return `<tr><td>${dateLabel(entry.day,true)}</td><td>${status}</td>
+      <td>${entry.actualMs == null ? '—' : duration(entry.actualMs,true)}</td>
+      <td>${entry.earnedMs ? duration(entry.earnedMs,true) : '—'}</td></tr>`;
+  }).join('') ?? '';
+  const scheduleRows = active.map(employee => `<tr>${owner ? '<td><strong>' + escape(employee.name) + '</strong></td>' : ''}
+    ${employee.daysOff.map(day => `<td>${day ? dateLabel(day,true) : 'Belum dipilih'}</td>`).join('')}</tr>`).join('');
+  const form = active.length ? `<form class="filters" data-form="payroll-schedule">
+    ${owner ? `<label>Karyawan<select name="userId" required><option value="">Pilih karyawan</option>
+      ${active.map(employee => `<option value="${employee.id}">${escape(employee.name)}</option>`).join('')}</select></label>` : ''}
+    <label>Minggu<select name="week">
+      ${weeks.map((week,index) => `<option value="${week}" ${Boolean(index) === nextDefault ? 'selected' : ''}>${weekName(week)}</option>`).join('')}
+    </select></label>
+    <label>Hari libur<select name="weekday" required><option value="">Pilih hari</option>
+      ${['Senin','Selasa','Rabu','Kamis','Jumat'].map((day,index) => `<option value="${index + 1}">${day}</option>`).join('')}
+    </select></label>
+    <button type="submit" class="button primary">${icon('floppy-disk')}Simpan jadwal</button>
+  </form>` : '';
+  const details = `<section class="panel section-gap"><div class="panel-head"><div><h2>${owner ? 'Rekap gaji' : 'Rincian jam'}</h2>
+    <p>Tarif dihitung dari ${rupiah(monthlySalary)} dibagi jam terjadwal sebulan. Estimasi memakai jam efektif sesi yang sudah selesai, sampai ${salaryMinutes / 60} jam per hari kerja.</p></div></div>
+    ${owner ? table(['Karyawan','Jam terjadwal','Jam dihitung','Tarif','Estimasi gaji'],rows,emptyEstimate)
+      : table(['Tanggal','Status','Jam efektif','Jam dihitung'],dayRows,emptyEstimate)}</section>`;
+  return pageHead(title,'Estimasi gaji berdasarkan absensi.',pickMonth)
+    + (owner || !ownEstimate ? '' : `<div class="metrics employee-metrics">
+      ${metric('Estimasi gaji',rupiah(ownEstimate.amount),'Di luar insentif video','money','mint')}
+      ${metric('Tarif per jam',salaryRate(ownEstimate.hourlyRate),rupiah(monthlySalary) + ' untuk jadwal sebulan penuh','coins','blue')}
+      ${metric('Jam dihitung',duration(ownEstimate.creditedMs,true),'Dari ' + duration(ownEstimate.plannedMs,true) + ' terjadwal','clock','purple')}
+    </div>`)
+    + `<section class="panel"><div class="panel-head"><div><h2>Libur mingguan</h2>
+      <p>Pilih satu hari Senin–Jumat. Pilihan berulang setiap minggu sampai diubah.</p></div></div>
+      ${form}
+      ${table([...(owner ? ['Karyawan'] : []),'Minggu ini','Minggu depan'],scheduleRows,empty('users','Belum ada karyawan aktif'))}</section>`
+    + details
+    + `<div class="section-gap"><a class="button secondary" href="#insentif">${icon('wallet')}Lihat insentif video</a></div>`;
 }
 
 export function employeesView(s) {

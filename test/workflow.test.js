@@ -7,15 +7,17 @@ import { postgresDatabase } from '../src/database.js';
 import { createApp } from '../src/server.js';
 import { openStore, initializeStore, setSetting, getSetting } from '../src/store.js';
 import { minute, workday, timestamp, videoLink } from '../src/domain.js';
+import { addDays, mondayOf } from '../src/payroll.js';
 import {
   attendanceAction, requestCorrection, decideCorrection, addBlocker, resolveBlocker,
   submitLinks, resubmit, reviewVideos, recordPayment, appState,
   addDailyRequest, decideDailyRequest,
   addStock, sendStockSlot, returnStockSlot, archiveStockAccount,
+  savePayrollSchedule,
 } from '../src/operations.js';
 import { deliverPush, scheduleReminders, validSubscription } from '../src/reminders.js';
 import { gmailRecoveryMailer } from '../src/recovery-email.js';
-import { attendanceEntries, attendanceView, contentView, dailyPlan, dailyRequestsView, incentiveView, stockView } from '../public/views.js';
+import { attendanceEntries, attendanceView, contentView, dailyPlan, dailyRequestsView, incentiveView, payrollView, stockView } from '../public/views.js';
 import { resolveTikTokVideoId } from '../src/tiktok-preview.js';
 import vercelHandler from '../api/index.js';
 
@@ -84,6 +86,61 @@ async function fixture(t, open) {
 }
 
 for (const [name, open] of backends) {
+  test(`uses scheduled days and completed effective hours for monthly salary estimates (${name})`, async t => {
+    const db = await fixture(t, open);
+    const monday = '2026-12-07';
+    const tuesday = '2026-12-08';
+    const wednesday = '2026-12-09';
+    const saturday = '2026-12-12';
+    const hour = 60 * minute;
+    await db.run("INSERT INTO users(name,username,password,role,joined_day) VALUES('Rini','rini','','employee',?)", monday);
+    await setSetting(db,'business',{...await getSetting(db,'business'),minutes:360,cutoff:'09:00'});
+    await assert.rejects(() => savePayrollSchedule(db,employee,{week:monday,weekday:6},timestamp(monday)),/Senin–Jumat/);
+    await savePayrollSchedule(db,employee,{userId:3,week:monday,weekday:2},timestamp(monday));
+    await assert.rejects(() => attendanceAction(db,employee,{action:'in'},timestamp(tuesday,'10:00')),/libur mingguan/);
+    await scheduleReminders(db,timestamp(tuesday,'10:00'));
+    await scheduleReminders(db,timestamp(saturday,'10:00'));
+    assert.deepEqual((await db.all("SELECT user_id,event_key FROM notifications WHERE event_key LIKE 'checkin:%' ORDER BY event_key"))
+      .map(row => [row.user_id,row.event_key]),[[3,'checkin:' + tuesday + ':3'],[2,'checkin:' + saturday + ':2']]);
+    await assert.rejects(() => savePayrollSchedule(db,employee,{week:monday,weekday:3},timestamp(wednesday)),/sudah lewat/);
+    await savePayrollSchedule(db,owner,{userId:2,week:'2026-12-14',weekday:4},timestamp(saturday));
+
+    const began = timestamp(monday,'10:00');
+    const { id } = await attendanceAction(db,employee,{action:'in'},began);
+    assert.equal((await db.get('SELECT minutes FROM shifts WHERE id=?',id)).minutes,480);
+    await attendanceAction(db,employee,{action:'pause'},began + 4 * hour);
+    await attendanceAction(db,employee,{action:'resume'},began + 5 * hour);
+    await attendanceAction(db,employee,{action:'out'},began + 10 * hour);
+
+    const short = timestamp(wednesday,'11:00');
+    const { id: shortId } = await attendanceAction(db,employee,{action:'in'},short);
+    await attendanceAction(db,employee,{action:'out',reason:'Pulang lebih awal'},short + 4 * hour);
+    await attendanceAction(db,employee,{action:'in'},timestamp(saturday,'16:00'));
+    const now = timestamp(saturday,'20:00');
+    const params = new URLSearchParams({ salaryMonth:'2026-12',day:tuesday });
+    const readEmployee = () => appState(db,employee,params,now);
+    const state = await readEmployee();
+    const [entry] = state.payroll.employees;
+    assert.equal(state.payroll.employees.length,1);
+    assert.equal(dailyPlan(state,employee.id,tuesday).status,'rest');
+    assert.deepEqual(entry.daysOff,[tuesday,'2026-12-17']);
+    assert.equal(entry.estimate.plannedMs,208 * hour);
+    assert.equal(entry.estimate.creditedMs,12 * hour);
+    assert.equal(entry.estimate.amount,46154);
+    assert.equal(entry.estimate.days.find(row => row.day === monday).actualMs,9 * hour);
+    assert.match(payrollView(state,false),/Rp46\.154/);
+    assert.match(payrollView(state,false),/Rp3\.846,15\/jam/);
+    const team = await appState(db,owner,params,now);
+    assert.equal(team.payroll.employees.find(entry => entry.id === 3).estimate,null);
+
+    const { id: correction } = await requestCorrection(db,employee,{
+      shiftId:shortId,start:wednesday + 'T11:00',end:wednesday + 'T17:00',breaks:0,reason:'Perbaiki checkout',
+    },now);
+    assert.equal((await readEmployee()).payroll.employees[0].estimate.creditedMs,12 * hour);
+    await decideCorrection(db,owner,correction,{status:'approved'},now);
+    assert.equal((await readEmployee()).payroll.employees[0].estimate.creditedMs,14 * hour);
+  });
+
   test(`counts only effective work, keeps the actual checkout, and audits approved corrections (${name})`, async t => {
     const db = await fixture(t, open);
     const { id } = await attendanceAction(db,employee,{action:'in'},start);
@@ -299,6 +356,15 @@ for (const [name, open] of backends) {
     assert.equal((await post('/employees',{name:'Dimas Uji',username:'dimas',password:'Testing123456'},ownerCookie)).status,201);
     const nadia = cookieOf(await post('/login',{username:'nadia',password:'Testing123456'}));
     const dimas = cookieOf(await post('/login',{username:'dimas',password:'Testing123456'}));
+    const payrollWeek = addDays(mondayOf(workday()),7);
+    const payrollPath = '/api/state?salaryMonth=' + payrollWeek.slice(0,7);
+    assert.equal((await post('/payroll/schedule',{week:payrollWeek,weekday:3},nadia)).status,200);
+    assert.equal((await fetch(base + payrollPath)).status,401);
+    const payrollOf = async cookie => (await (await fetch(base + payrollPath,{headers:{Cookie:cookie}})).json()).payroll.employees;
+    assert.deepEqual((await payrollOf(nadia)).map(row => [row.name, Boolean(row.estimate)]),[['Nadia Uji',true]]);
+    assert.deepEqual((await payrollOf(dimas)).map(row => [row.name, Boolean(row.estimate)]),[['Dimas Uji',false]]);
+    assert.deepEqual((await payrollOf(ownerCookie)).map(row => [row.name, Boolean(row.estimate)]),
+      [['Dimas Uji',false],['Nadia Uji',true]]);
     assert.equal((await post('/attendance',{action:'in'},nadia,'https://wrong.example')).status,403);
     const checkIn = await post('/attendance',{action:'in'},nadia);
     assert.equal(checkIn.status,200);

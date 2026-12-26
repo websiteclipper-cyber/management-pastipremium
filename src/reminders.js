@@ -1,6 +1,7 @@
 import { sendNotification } from 'web-push';
 import { elapsed, minute, workday, isWorkday, timestamp, reminderDayKey } from './domain.js';
 import { getSetting, notify } from './store.js';
+import { daySchedules, weekday } from './payroll.js';
 
 export function scheduleReminders(db, now = Date.now()) {
   const day = workday(now);
@@ -29,7 +30,9 @@ export function scheduleReminders(db, now = Date.now()) {
           'Link yang tercatat saat ini ' + shift.submitted + ' dari target ' + shift.daily_target + ' video.', 'konten', now);
       }
     }
-    if (isWorkday(day, settings) && settings.cutoff && now >= timestamp(day, settings.cutoff)) {
+    const regularDay = isWorkday(day, settings);
+    const schedules = new Map((await daySchedules(tx, day)).map(plan => [plan.user_id, plan.weekday]));
+    if ((regularDay || schedules.size) && settings.cutoff && now >= timestamp(day, settings.cutoff)) {
       const missing = await tx.all(`
         SELECT u.id FROM users u WHERE u.role='employee' AND u.archived_day IS NULL AND u.joined_day<=?
           AND NOT EXISTS (SELECT 1 FROM shifts s WHERE s.day=? AND s.user_id=u.id)
@@ -37,11 +40,13 @@ export function scheduleReminders(db, now = Date.now()) {
             WHERE r.day=? AND r.user_id=u.id AND r.kind='leave' AND r.status='approved')
       `, day, day, day);
       for (const user of missing) {
+        const rest = schedules.get(user.id);
+        if (rest == null ? !regularDay : rest === weekday(day)) continue;
         await notify(tx, user.id, 'checkin:' + day + ':' + user.id, 'Check-in belum tercatat',
           'Catat jam masuk saat mulai bekerja.', 'hari-ini', now);
       }
     }
-    if (isWorkday(day, settings) && now >= timestamp(day, '21:00')) {
+    if ((regularDay || [...schedules.values()].some(rest => rest !== weekday(day))) && now >= timestamp(day, '21:00')) {
       const { waiting } = await tx.get("SELECT COUNT(*) AS waiting FROM videos WHERE status='pending'");
       const { open } = await tx.get(`
         SELECT COUNT(*) AS open FROM blockers WHERE resolved_at IS NULL

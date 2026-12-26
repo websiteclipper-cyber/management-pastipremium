@@ -14,6 +14,7 @@ import {
   RequestError, requireValue, clean, integer, appState, attendanceAction, submitLinks, resubmit,
   reviewVideos, addBlocker, resolveBlocker, requestCorrection, decideCorrection, recordPayment, findActiveEmployee, archiveEmployee,
   addDailyRequest, decideDailyRequest, addStock, sendStockSlot, returnStockSlot, archiveStockAccount,
+  savePayrollSchedule,
 } from './operations.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -340,6 +341,7 @@ export async function createApp(options = {}) {
         return json(res, { ok: true });
       }
       if (path === '/api/daily-requests') return json(res, await addDailyRequest(db, user, data));
+      if (path === '/api/payroll/schedule') return json(res, await savePayrollSchedule(db, user, data));
       if (path === '/api/stock') return json(res, await addStock(db, user, data), 201);
       const sendSlot = path.match(/^\/api\/stock\/(\d+)\/send$/);
       if (sendSlot) return json(res, await sendStockSlot(db, user, Number(sendSlot[1]), data));

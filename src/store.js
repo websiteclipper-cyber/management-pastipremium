@@ -70,6 +70,12 @@ export function openStore(path) {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS pending_daily_request ON daily_requests(user_id, day, kind) WHERE status = 'pending';
     CREATE INDEX IF NOT EXISTS daily_request_by_day ON daily_requests(day, user_id, kind, status, reviewed_at DESC, id DESC);
+    CREATE TABLE IF NOT EXISTS payroll_schedules (
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      week_start TEXT NOT NULL CHECK (strftime('%w', week_start) = '1'),
+      weekday INTEGER NOT NULL CHECK (weekday BETWEEN 1 AND 5),
+      PRIMARY KEY (user_id, week_start)
+    );
     CREATE TABLE IF NOT EXISTS notifications (
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), event_key TEXT UNIQUE NOT NULL,
       title TEXT NOT NULL, body TEXT NOT NULL, route TEXT NOT NULL, created_at INTEGER NOT NULL,

@@ -1,6 +1,7 @@
 import { elapsed, minute, workday, validDay, parseLocal, videoLink, isWorkday, dayLength } from './domain.js';
 import { audit, getSetting, notify } from './store.js';
 import { bonusVideoIds, maxIncentiveAmount } from '../public/video-incentives.js';
+import { addDays, daySchedules, mondayOf, readPayroll, restDate, salaryMinutes, weekday } from './payroll.js';
 
 export class RequestError extends Error {
   constructor(status, message) {
@@ -24,6 +25,34 @@ async function requireActiveEmployee(db, id) {
 }
 
 export const currentShift = (db, userId) => db.get('SELECT * FROM shifts WHERE user_id=? AND end_at IS NULL AND detached_at IS NULL', userId);
+
+export async function savePayrollSchedule(db, user, data, now = Date.now()) {
+  const today = workday(now);
+  const monday = mondayOf(today);
+  const id = user.role === 'owner' ? data.userId : user.id;
+  const week = data.week;
+  requireValue(integer(id, 1, 2147483647) && integer(data.weekday, 1, 5)
+    && [monday, addDays(monday, 7)].includes(week), 'Pilih karyawan, minggu, dan hari libur Senin–Jumat.');
+  return db.transaction(async tx => {
+    await requireActiveEmployee(tx, id);
+    const previous = await tx.get(`
+      SELECT weekday FROM payroll_schedules WHERE user_id=? AND week_start<=? ORDER BY week_start DESC LIMIT 1
+    `, id, week);
+    if (previous?.weekday === data.weekday) return { ok: true };
+    const day = restDate({ week_start: week, weekday: data.weekday });
+    const previousDay = previous && restDate({ week_start: week, weekday: previous.weekday });
+    requireValue(day >= today && (!previousDay || previousDay >= today),
+      'Hari libur minggu ini sudah lewat. Pilih jadwal minggu depan.');
+    requireValue(!await tx.get('SELECT id FROM shifts WHERE user_id=? AND day=?', id, day),
+      'Sudah ada absensi pada tanggal tersebut. Pilih hari libur lain.');
+    await tx.run(`
+      INSERT INTO payroll_schedules(user_id,week_start,weekday) VALUES(?,?,?)
+      ON CONFLICT(user_id,week_start) DO UPDATE SET weekday=excluded.weekday
+    `, id, week, data.weekday);
+    await audit(tx, user, 'payroll_schedule', 'user', id, { week, weekday: data.weekday });
+    return { ok: true };
+  });
+}
 
 export async function archiveEmployee(db, owner, id, now = Date.now()) {
   requireValue(owner.role === 'owner', 'Akses ini hanya tersedia untuk owner.', 403);
@@ -157,8 +186,17 @@ async function readState(db, user, params, now) {
   ` + (owner ? '' : ' AND r.user_id=?') + ' ORDER BY COALESCE(r.reviewed_at, r.created_at) DESC, r.id DESC',
   ...[from, to, day, today, active?.day ?? today, now - 30 * dayLength], ...(owner ? [] : [user.id]));
   const notifications = await db.all('SELECT id,title,body,route,created_at,read_at FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 40', user.id);
+  const schedules = {};
+  for (const date of new Set([day, today])) {
+    schedules[date] = Object.fromEntries((await daySchedules(db, date, owner ? undefined : user.id))
+      .map(plan => [plan.user_id, plan.weekday]));
+  }
+  const requestedMonth = params.get('salaryMonth');
+  const month = requestedMonth === 'current' ? today.slice(0, 7) : requestedMonth;
+  requireValue(month == null || (/^\d{4}-\d{2}$/.test(month) && validDay(month + '-01')), 'Bulan gaji tidak valid.');
+  const payroll = month == null ? undefined : await readPayroll(db, user, month, today);
   return { today, day, from, to, now, settings, team, formerTeam, attendance, active, history, videos, totals, bonusVideos, payments, blockers, corrections,
-    dailyRequests, notifications, expectedDay: isWorkday(day, settings), yesterday: workday(now - dayLength),
+    dailyRequests, notifications, schedules, payroll, salaryMinutes, expectedDay: isWorkday(day, settings), yesterday: workday(now - dayLength),
   };
 }
 
@@ -174,11 +212,14 @@ export async function attendanceAction(db, user, data, now = Date.now()) {
       const canRestart = existing?.provisional && !await tx.get("SELECT id FROM corrections WHERE shift_id=? AND status='pending'", existing.id);
       requireValue(!existing || canRestart, 'Absensi hari ini sudah tercatat atau menunggu koreksi.');
       const settings = await getSetting(tx, 'business');
+      const [plan] = await daySchedules(tx, day, user.id);
+      requireValue(plan?.weekday !== weekday(day), 'Hari ini adalah jadwal libur mingguan.');
+      const minutes = plan ? salaryMinutes : settings.minutes;
       let id = existing?.id;
       if (canRestart) {
-        await tx.run('UPDATE shifts SET start_at=?,detached_at=NULL,provisional=0,minutes=?,target=?,rate=? WHERE id=?', now, settings.minutes, settings.target, settings.rate, id);
+        await tx.run('UPDATE shifts SET start_at=?,detached_at=NULL,provisional=0,minutes=?,target=?,rate=? WHERE id=?', now, minutes, settings.target, settings.rate, id);
       } else {
-        id = await tx.insert('INSERT INTO shifts(user_id,day,start_at,minutes,target,rate) VALUES(?,?,?,?,?,?)', user.id, day, now, settings.minutes, settings.target, settings.rate);
+        id = await tx.insert('INSERT INTO shifts(user_id,day,start_at,minutes,target,rate) VALUES(?,?,?,?,?,?)', user.id, day, now, minutes, settings.target, settings.rate);
       }
       await audit(tx, user, 'check_in', 'shift', id, { time: now });
       return { id };
@@ -355,9 +396,10 @@ export async function requestCorrection(db, user, data, now = Date.now()) {
     if (!data.shiftId && !shift) {
       requireValue(day >= user.joined_day, 'Tanggal absensi sebelum akun dibuat. Hubungi owner.');
       const settings = await getSetting(tx, 'business');
+      const [plan] = await daySchedules(tx, day, user.id);
       const id = await tx.insert(`
         INSERT INTO shifts(user_id,day,start_at,detached_at,provisional,minutes,target,rate) VALUES(?,?,?,?,1,?,?,?)
-      `, user.id, day, start, now, settings.minutes, settings.target, settings.rate);
+      `, user.id, day, start, now, plan ? salaryMinutes : settings.minutes, settings.target, settings.rate);
       shift = await tx.get('SELECT * FROM shifts WHERE id=?', id);
     }
     requireValue(shift && workday(start) === shift.day, 'Tanggal masuk harus sama dengan tanggal absensi yang dikoreksi.');
