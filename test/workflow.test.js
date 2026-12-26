@@ -55,6 +55,31 @@ test('resolves TikTok short links through supported HTTPS redirects only', async
 const migrationDir = new URL('../supabase/migrations/', import.meta.url);
 const migrations = await Promise.all((await readdir(migrationDir)).filter(name => name.endsWith('.sql')).sort()
   .map(name => readFile(new URL(name, migrationDir), 'utf8')));
+
+test('allows the hosted payroll role to save schedules with RLS enforced', async t => {
+  const pg = new PGlite();
+  t.after(() => pg.close());
+  await pg.exec(`
+    CREATE ROLE ruang_kerja_app;
+    CREATE ROLE ruang_kerja_runtime IN ROLE ruang_kerja_app;
+    CREATE ROLE anonymous_client;
+  `);
+  for (const migration of migrations) await pg.exec(migration);
+  await pg.exec(`
+    GRANT USAGE ON SCHEMA ruang_kerja TO ruang_kerja_app;
+    INSERT INTO ruang_kerja.users(id,name,username,password,role,joined_day)
+      VALUES(2,'Nadia','nadia','','employee','2026-12-01');
+    SET ROLE ruang_kerja_runtime;
+    INSERT INTO ruang_kerja.payroll_schedules(user_id,week_start,weekday) VALUES(2,'2026-12-07',2);
+    UPDATE ruang_kerja.payroll_schedules SET weekday=3 WHERE user_id=2;
+  `);
+  const { rows } = await pg.query('SELECT weekday FROM ruang_kerja.payroll_schedules WHERE user_id=2');
+  assert.deepEqual(rows,[{ weekday:3 }]);
+  await assert.rejects(() => pg.query('DELETE FROM ruang_kerja.payroll_schedules WHERE user_id=2'),{code:'42501'});
+  await pg.exec('SET ROLE anonymous_client');
+  await assert.rejects(() => pg.query('SELECT weekday FROM ruang_kerja.payroll_schedules'),{code:'42501'});
+});
+
 const backends = [
   ['SQLite', async () => openStore(':memory:')],
   ['PostgreSQL', async () => {
