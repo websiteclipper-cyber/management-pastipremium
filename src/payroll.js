@@ -4,9 +4,9 @@ export const monthlySalary = 800_000;
 export const salaryMinutes = 480;
 const salaryDayMs = salaryMinutes * minute;
 
-export const weekday = day => new Date(day + 'T00:00:00Z').getUTCDay();
+export const weekday = day => new Date(day + 'T00:00:00Z').getUTCDay() || 7;
 export const addDays = (day, count) => workday(timestamp(day) + count * dayLength);
-export const mondayOf = day => addDays(day, -((weekday(day) + 6) % 7));
+export const mondayOf = day => addDays(day, 1 - weekday(day));
 export const restDate = plan => addDays(plan.week_start, plan.weekday - 1);
 
 export function daySchedules(db, day, userId) {

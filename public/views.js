@@ -48,7 +48,8 @@ export function dailyPlan(s, userId, day, shift) {
   const early = approved.find(r => r.kind === 'early_leave');
   const adjustment = approved.find(r => r.kind === 'target');
   const excused = leave && (!shift || shift.provisional);
-  const rest = s.schedules?.[day]?.[userId] === new Date(day + 'T00:00:00Z').getUTCDay();
+  const weekday = new Date(day + 'T00:00:00Z').getUTCDay() || 7;
+  const rest = s.schedules?.[day]?.[userId] === weekday;
   const status = shiftStatus(shift, s.now);
   return {
     status: !shift && rest ? 'rest' : excused ? 'leave' : status === 'short' && early ? 'early_leave' : status,
@@ -420,7 +421,7 @@ export function payrollView(s, owner) {
       ${weeks.map((week,index) => `<option value="${week}" ${Boolean(index) === nextDefault ? 'selected' : ''}>${weekName(week)}</option>`).join('')}
     </select></label>
     <label>Hari libur<select name="weekday" required><option value="">Pilih hari</option>
-      ${['Senin','Selasa','Rabu','Kamis','Jumat'].map((day,index) => `<option value="${index + 1}">${day}</option>`).join('')}
+      ${['Senin','Selasa','Rabu','Kamis','Jumat','Sabtu','Minggu'].map((day,index) => `<option value="${index + 1}">${day}</option>`).join('')}
     </select></label>
     <button type="submit" class="button primary">${icon('floppy-disk')}Simpan jadwal</button>
   </form>` : '';
@@ -435,7 +436,7 @@ export function payrollView(s, owner) {
       ${metric('Jam dihitung',duration(ownEstimate.creditedMs,true),'Dari ' + duration(ownEstimate.plannedMs,true) + ' terjadwal','clock','purple')}
     </div>`)
     + `<section class="panel"><div class="panel-head"><div><h2>Libur mingguan</h2>
-      <p>Pilih satu hari Senin–Jumat. Pilihan berulang setiap minggu sampai diubah.</p></div></div>
+      <p>Pilih satu hari Senin–Minggu. Pilihan berulang setiap minggu sampai diubah.</p></div></div>
       ${form}
       ${table([...(owner ? ['Karyawan'] : []),'Minggu ini','Minggu depan'],scheduleRows,empty('users','Belum ada karyawan aktif'))}</section>`
     + details

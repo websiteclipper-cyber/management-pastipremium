@@ -6,6 +6,36 @@ import { generateVAPIDKeys } from 'web-push';
 import { dayLength, defaultSettings, minute, timestamp, workday, videoLink } from './domain.js';
 import { sqliteDatabase } from './database.js';
 
+const payrollScheduleColumns = `
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  week_start TEXT NOT NULL CHECK (strftime('%w', week_start) = '1'),
+  weekday INTEGER NOT NULL CHECK (weekday BETWEEN 1 AND 7),
+  PRIMARY KEY (user_id, week_start)
+`;
+
+function migratePayrollWeekday(db) {
+  const schema = db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='payroll_schedules'");
+  const needsMigration = () => /weekday\s+BETWEEN\s+1\s+AND\s+5/i.test(schema.get().sql);
+  if (!needsMigration()) return;
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (needsMigration()) {
+      db.exec(`
+        CREATE TABLE payroll_schedules_new (${payrollScheduleColumns});
+        INSERT INTO payroll_schedules_new (user_id, week_start, weekday)
+          SELECT user_id, week_start, weekday FROM payroll_schedules;
+        DROP TABLE payroll_schedules;
+        ALTER TABLE payroll_schedules_new RENAME TO payroll_schedules;
+      `);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 export function openStore(path) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
@@ -70,12 +100,7 @@ export function openStore(path) {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS pending_daily_request ON daily_requests(user_id, day, kind) WHERE status = 'pending';
     CREATE INDEX IF NOT EXISTS daily_request_by_day ON daily_requests(day, user_id, kind, status, reviewed_at DESC, id DESC);
-    CREATE TABLE IF NOT EXISTS payroll_schedules (
-      user_id INTEGER NOT NULL REFERENCES users(id),
-      week_start TEXT NOT NULL CHECK (strftime('%w', week_start) = '1'),
-      weekday INTEGER NOT NULL CHECK (weekday BETWEEN 1 AND 5),
-      PRIMARY KEY (user_id, week_start)
-    );
+    CREATE TABLE IF NOT EXISTS payroll_schedules (${payrollScheduleColumns});
     CREATE TABLE IF NOT EXISTS notifications (
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), event_key TEXT UNIQUE NOT NULL,
       title TEXT NOT NULL, body TEXT NOT NULL, route TEXT NOT NULL, created_at INTEGER NOT NULL,
@@ -120,6 +145,7 @@ export function openStore(path) {
   if (!db.prepare('PRAGMA table_info(shifts)').all().some(column => column.name === 'provisional')) {
     db.exec('ALTER TABLE shifts ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0');
   }
+  migratePayrollWeekday(db);
   return sqliteDatabase(db);
 }
 

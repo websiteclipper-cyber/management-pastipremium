@@ -31,8 +31,8 @@ export async function savePayrollSchedule(db, user, data, now = Date.now()) {
   const monday = mondayOf(today);
   const id = user.role === 'owner' ? data.userId : user.id;
   const week = data.week;
-  requireValue(integer(id, 1, 2147483647) && integer(data.weekday, 1, 5)
-    && [monday, addDays(monday, 7)].includes(week), 'Pilih karyawan, minggu, dan hari libur Senin–Jumat.');
+  requireValue(integer(id, 1, 2147483647) && integer(data.weekday, 1, 7)
+    && [monday, addDays(monday, 7)].includes(week), 'Pilih karyawan, minggu, dan satu hari libur Senin–Minggu.');
   return db.transaction(async tx => {
     await requireActiveEmployee(tx, id);
     const previous = await tx.get(`

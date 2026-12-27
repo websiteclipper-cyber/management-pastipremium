@@ -31,7 +31,7 @@ Buka [setup owner](http://127.0.0.1:4318/) pada komputer server. Buat akun owner
 
 ## Penghasilan
 
-Karyawan atau owner bisa mengatur satu hari libur Senin–Jumat dari menu **Penghasilan**. Pilihan berlaku mulai minggu yang dipilih dan berulang sampai diubah. Pada hari terjadwal, jam mulai fleksibel dengan target 8 jam efektif.
+Karyawan atau owner bisa mengatur satu hari libur Senin–Minggu dari menu **Penghasilan**. Pilihan berlaku mulai minggu yang dipilih dan berulang sampai diubah. Pada hari terjadwal, jam mulai fleksibel dengan target 8 jam efektif.
 
 Tarif estimasi berasal dari Rp800.000 dibagi jam terjadwal pada bulan yang dipilih. Estimasi memakai absensi selesai atau hasil koreksi yang disetujui, dengan perhitungan sampai 8 jam per hari terjadwal. Menu **Insentif** mencatat bonus video dan pembayarannya.
 

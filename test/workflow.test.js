@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request as httpRequest } from 'node:http';
-import { readdir, readFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { PGlite } from '@electric-sql/pglite';
 import { postgresDatabase } from '../src/database.js';
 import { createApp } from '../src/server.js';
@@ -71,13 +74,46 @@ test('allows the hosted payroll role to save schedules with RLS enforced', async
       VALUES(2,'Nadia','nadia','','employee','2026-12-01');
     SET ROLE ruang_kerja_runtime;
     INSERT INTO ruang_kerja.payroll_schedules(user_id,week_start,weekday) VALUES(2,'2026-12-07',2);
-    UPDATE ruang_kerja.payroll_schedules SET weekday=3 WHERE user_id=2;
+    UPDATE ruang_kerja.payroll_schedules SET weekday=7 WHERE user_id=2;
   `);
   const { rows } = await pg.query('SELECT weekday FROM ruang_kerja.payroll_schedules WHERE user_id=2');
-  assert.deepEqual(rows,[{ weekday:3 }]);
+  assert.deepEqual(rows,[{ weekday:7 }]);
   await assert.rejects(() => pg.query('DELETE FROM ruang_kerja.payroll_schedules WHERE user_id=2'),{code:'42501'});
   await pg.exec('SET ROLE anonymous_client');
   await assert.rejects(() => pg.query('SELECT weekday FROM ruang_kerja.payroll_schedules'),{code:'42501'});
+});
+
+test('widens the existing SQLite payroll schedule constraint without losing saved days', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ruang-kerja-rest-'));
+  const file = join(dir, 'legacy.sqlite');
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  const legacy = new DatabaseSync(file);
+  try {
+    legacy.exec(`
+      CREATE TABLE users (id INTEGER PRIMARY KEY, archived_day TEXT);
+      INSERT INTO users(id) VALUES (2);
+      CREATE TABLE payroll_schedules (
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        week_start TEXT NOT NULL CHECK (strftime('%w',week_start)='1'),
+        weekday INTEGER NOT NULL CHECK (weekday BETWEEN 1 AND 5),
+        PRIMARY KEY (user_id,week_start)
+      );
+      INSERT INTO payroll_schedules VALUES (2,'2026-12-07',2);
+    `);
+  } finally {
+    legacy.close();
+  }
+
+  for (let pass = 0; pass < 2; pass++) {
+    const db = openStore(file);
+    try {
+      assert.equal((await db.get("SELECT weekday FROM payroll_schedules WHERE week_start='2026-12-07'")).weekday,2);
+      if (pass === 0) await db.run("INSERT INTO payroll_schedules VALUES (2,'2026-12-14',7)");
+      assert.equal((await db.get("SELECT weekday FROM payroll_schedules WHERE week_start='2026-12-14'")).weekday,7);
+    } finally {
+      await db.close();
+    }
+  }
 });
 
 const backends = [
@@ -120,7 +156,7 @@ for (const [name, open] of backends) {
     const hour = 60 * minute;
     await db.run("INSERT INTO users(name,username,password,role,joined_day) VALUES('Rini','rini','','employee',?)", monday);
     await setSetting(db,'business',{...await getSetting(db,'business'),minutes:360,cutoff:'09:00'});
-    await assert.rejects(() => savePayrollSchedule(db,employee,{week:monday,weekday:6},timestamp(monday)),/Senin–Jumat/);
+    await assert.rejects(() => savePayrollSchedule(db,employee,{week:monday,weekday:8},timestamp(monday)),/Senin–Minggu/);
     await savePayrollSchedule(db,employee,{userId:3,week:monday,weekday:2},timestamp(monday));
     await assert.rejects(() => attendanceAction(db,employee,{action:'in'},timestamp(tuesday,'10:00')),/libur mingguan/);
     await scheduleReminders(db,timestamp(tuesday,'10:00'));
@@ -164,6 +200,35 @@ for (const [name, open] of backends) {
     assert.equal((await readEmployee()).payroll.employees[0].estimate.creditedMs,12 * hour);
     await decideCorrection(db,owner,correction,{status:'approved'},now);
     assert.equal((await readEmployee()).payroll.employees[0].estimate.creditedMs,14 * hour);
+  });
+
+  test(`allows a single Saturday or Sunday rest day and excludes it from counted hours (${name})`, async t => {
+    const db = await fixture(t, open);
+    const monday = '2026-12-07';
+    const saturday = '2026-12-12';
+    const sunday = '2026-12-13';
+    const nextMonday = '2026-12-14';
+    const nextSaturday = '2026-12-19';
+    const hour = 60 * minute;
+    await savePayrollSchedule(db,employee,{week:monday,weekday:6},timestamp(monday));
+    await savePayrollSchedule(db,employee,{week:monday,weekday:7},timestamp(monday,'11:00'));
+    assert.deepEqual((await db.all('SELECT weekday FROM payroll_schedules')).map(row => row.weekday),[7]);
+    await assert.rejects(() => attendanceAction(db,employee,{action:'in'},timestamp(sunday,'10:00')),/libur mingguan/);
+    const began = timestamp(saturday,'10:00');
+    await attendanceAction(db,employee,{action:'in'},began);
+    await attendanceAction(db,employee,{action:'out'},began + 8 * hour);
+    await savePayrollSchedule(db,employee,{week:nextMonday,weekday:6},timestamp(sunday));
+    await assert.rejects(() => attendanceAction(db,employee,{action:'in'},timestamp(nextSaturday,'10:00')),/libur mingguan/);
+
+    const state = await appState(db,employee,new URLSearchParams({day:sunday,salaryMonth:'2026-12'}),timestamp(sunday,'11:00'));
+    const [entry] = state.payroll.employees;
+    assert.deepEqual(entry.daysOff,[sunday,nextSaturday]);
+    assert.equal(dailyPlan(state,employee.id,sunday).status,'rest');
+    assert.equal(entry.estimate.days.find(row => row.day === sunday).earnedMs,0);
+    assert.equal(entry.estimate.plannedMs,216 * hour);
+    assert.equal(entry.estimate.creditedMs,8 * hour);
+    assert.match(payrollView(state,false),/<option value="6">Sabtu<\/option>/);
+    assert.match(payrollView(state,false),/<option value="7">Minggu<\/option>/);
   });
 
   test(`counts only effective work, keeps the actual checkout, and audits approved corrections (${name})`, async t => {
