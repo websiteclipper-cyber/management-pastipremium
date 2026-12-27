@@ -397,7 +397,8 @@ export function payrollView(s, owner) {
     'Simpan satu hari libur mingguan untuk mulai menghitung estimasi.');
   const pickMonth = `<label class="date-picker">${icon('calendar-blank')}<span class="sr-only">Bulan gaji</span>
     <input type="month" aria-label="Bulan gaji" data-salary-month value="${month}"></label>`;
-  const rows = employees.map(employee => {
+  const payrollEmployees = employees.filter(employee => employee.active || employee.estimate?.creditedMs > 0);
+  const rows = payrollEmployees.map(employee => {
     const estimate = employee.estimate;
     return `<tr><td><strong>${escape(employee.name)}</strong></td>
       <td>${estimate ? duration(estimate.plannedMs,true) : '—'}</td>

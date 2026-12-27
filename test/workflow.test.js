@@ -16,7 +16,7 @@ import {
   submitLinks, resubmit, reviewVideos, recordPayment, appState,
   addDailyRequest, decideDailyRequest,
   addStock, sendStockSlot, returnStockSlot, archiveStockAccount,
-  savePayrollSchedule,
+  savePayrollSchedule, archiveEmployee,
 } from '../src/operations.js';
 import { deliverPush, scheduleReminders, validSubscription } from '../src/reminders.js';
 import { gmailRecoveryMailer } from '../src/recovery-email.js';
@@ -200,6 +200,17 @@ for (const [name, open] of backends) {
     assert.equal((await readEmployee()).payroll.employees[0].estimate.creditedMs,12 * hour);
     await decideCorrection(db,owner,correction,{status:'approved'},now);
     assert.equal((await readEmployee()).payroll.employees[0].estimate.creditedMs,14 * hour);
+
+    await db.run("INSERT INTO users(name,username,password,role,joined_day) VALUES('Bayu','bayu','','employee',?)", monday);
+    await db.run("INSERT INTO users(name,username,password,role,joined_day) VALUES('Dewi','dewi','','employee',?)", monday);
+    await savePayrollSchedule(db,owner,{userId:4,week:monday,weekday:2},timestamp(monday));
+    await archiveEmployee(db,owner,employee.id,now);
+    await archiveEmployee(db,owner,3,now);
+    await archiveEmployee(db,owner,4,now);
+    const recap = payrollView(await appState(db,owner,params,now),true).split('<h2>Rekap gaji</h2>')[1];
+    assert.match(recap,/<strong>Nadia<\/strong>/);
+    assert.match(recap,/<strong>Dewi<\/strong>/);
+    assert.doesNotMatch(recap,/<strong>(Rini|Bayu)<\/strong>/);
   });
 
   test(`allows a single Saturday or Sunday rest day and excludes it from counted hours (${name})`, async t => {
