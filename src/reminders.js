@@ -14,18 +14,17 @@ export function scheduleReminders(db, now = Date.now()) {
           ORDER BY r.reviewed_at DESC,r.id DESC LIMIT 1), s.target) AS daily_target,
         (SELECT COUNT(*) FROM videos v WHERE v.shift_id=s.id AND v.status IN ('pending','approved')) AS submitted,
         EXISTS(SELECT 1 FROM blockers b WHERE b.shift_id=s.id AND b.resolved_at IS NULL) AS blocked
-      FROM shifts s WHERE s.end_at IS NULL AND s.detached_at IS NULL
+      FROM shifts s WHERE s.end_at IS NULL AND s.detached_at IS NULL AND s.provisional=0
     `);
     for (const shift of shifts) {
-      const worked = elapsed(shift, now).effective;
+      const { effective: worked, breakMs } = elapsed(shift, now);
       const targetMs = shift.minutes * minute;
-      if (worked >= targetMs + 60 * minute) {
-        await notify(tx, shift.user_id, reminderDayKey(shift, 'missing'), 'Check-out belum tercatat',
-          'Jika sudah pulang, ajukan koreksi untuk mencatat jam pulang yang sebenarnya.', 'hari-ini', now);
-      } else if (worked >= targetMs) {
-        await notify(tx, shift.user_id, reminderDayKey(shift, 'checkout'), 'Durasi kerja sudah tercapai',
-          'Cek progres konten dan catat jam pulang saat selesai bekerja.', 'hari-ini', now);
-      } else if (!shift.pause_at && !shift.blocked && worked >= targetMs / 2 && shift.submitted < Math.ceil(shift.daily_target / 2)) {
+      if (worked >= targetMs) {
+        const end = shift.start_at + breakMs + targetMs;
+        await tx.run('UPDATE shifts SET end_at=?, auto_checkout_at=?, pause_at=NULL WHERE id=?', end, now, shift.id);
+        await notify(tx, shift.user_id, reminderDayKey(shift, 'auto-checkout'), 'Check-out otomatis',
+          'Target jam kerja tercapai. Ajukan koreksi absensi jika jam pulang aktual berbeda.', 'riwayat', now);
+      } else if (!shift.blocked && worked >= targetMs / 2 && shift.submitted < Math.ceil(shift.daily_target / 2)) {
         await notify(tx, shift.user_id, reminderDayKey(shift, 'progress'), 'Saatnya cek progres konten',
           'Link yang tercatat saat ini ' + shift.submitted + ' dari target ' + shift.daily_target + ' video.', 'konten', now);
       }

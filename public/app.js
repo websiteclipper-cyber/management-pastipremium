@@ -470,15 +470,14 @@ const actions = {
   'recovery-code': () => modal('Buat kode pemulihan','Simpan kode untuk berjaga-jaga jika lupa password. Kode berlaku 30 hari dan menggantikan kode sebelumnya.','recovery-code',
     input('Password sekarang','current','password','','required autocomplete="current-password" maxlength="128"'),'Buat kode'),
   'check-in': async () => { await call('/attendance',{action:'in'},'Check-in berhasil.'); },
-  pause: () => call('/attendance',{action:'pause'},'Istirahat dimulai.'),
-  resume: () => call('/attendance',{action:'resume'},'Waktu kerja dilanjutkan.'),
   'check-out': () => {
     const shift = data.active;
     const short = worked(shift, Date.now() + clockDelta) < shift.minutes * 60_000;
     const permission = dailyPlan(data,session.user.id,shift.day,shift).early;
     const message = short && permission ? 'Izin pulang lebih awal disetujui. Jam pulang aktual akan dicatat.'
-      : short ? 'Durasi kerja efektif masih di bawah target.' : 'Jam pulang akan dicatat sesuai waktu sekarang.';
-    modal('Check-out',message,'checkout',short && !permission ? area('Alasan pulang lebih awal','reason','required') : '', 'Catat jam pulang');
+      : short ? 'Durasi kerja masih di bawah target.' : 'Jam pulang akan dicatat sesuai waktu sekarang.';
+    modal('Check-out',message,'checkout',short && !permission ? area('Alasan pulang lebih awal','reason','required') : '',
+      'Catat jam pulang',{meta:'data-id="' + shift.id + '"'});
   },
   correct: el => {
     const id = Number(el.dataset.id);
@@ -486,13 +485,11 @@ const actions = {
     modal('Ajukan koreksi absensi','Gunakan waktu aktual dalam WIB. Koreksi menunggu persetujuan owner.','correct',
       input('Jam masuk','start','datetime-local',localInput(shift.start_at),'required')
       + input('Jam pulang','end','datetime-local',localInput(shift.end_at ?? Date.now() + clockDelta),'required')
-      + input('Istirahat (menit)','breaks','number',shift.corrected_break ?? Math.floor((shift.break_ms + (shift.pause_at ? Math.max(0,(shift.detached_at ?? data.now)-shift.pause_at) : 0)) / 60_000),'required min="0"')
       + area('Alasan koreksi','reason','required'),'Kirim pengajuan',{meta:'data-id="' + id + '"'});
   },
   'correct-missing': () => modal('Ajukan absensi terlewat','Masukkan tanggal dan waktu kerja aktual dalam WIB. Owner akan meninjau pengajuan.','correct',
     input('Jam masuk','start','datetime-local','','required')
     + input('Jam pulang','end','datetime-local','','required')
-    + input('Istirahat (menit)','breaks','number',0,'required min="0"')
     + area('Alasan koreksi','reason','required'),'Kirim pengajuan'),
   'decide-correction': el => {
     const reject = el.dataset.status === 'rejected';
@@ -637,9 +634,9 @@ const forms = {
     filter = next;
     await refresh();
   },
-  checkout: fields => call('/attendance',{action:'out',reason:trim('reason',fields)},'Jam pulang tercatat.'),
+  checkout: (fields, el) => call('/attendance',{action:'out',shiftId:Number(el.dataset.id),reason:trim('reason',fields)},'Jam pulang tercatat.'),
   correct: (fields, el) => call('/corrections',{shiftId:el.dataset.id ? Number(el.dataset.id) : null,start:fields.get('start'),end:fields.get('end'),
-    breaks:Number(fields.get('breaks')),reason:trim('reason',fields)},'Koreksi diajukan.'),
+    reason:trim('reason',fields)},'Koreksi diajukan.'),
   'decide-correction': (fields, el) => call('/corrections/' + el.dataset.id + '/decide',
     {status:el.dataset.status,response:trim('response',fields)},'Keputusan koreksi disimpan.'),
   'daily-request': fields => {
@@ -854,13 +851,7 @@ setInterval(() => {
   if (!data || !session?.user || owner() || route() !== 'hari-ini') return;
   const label = document.querySelector('#live-timer');
   const shift = data.active ?? data.attendance.find(a => a.day === data.today);
-  if (label && shift) {
-    label.textContent = timer(worked(shift,Date.now()+clockDelta));
-    if (shift.pause_at && !shift.detached_at && !shift.end_at) {
-      const breakLabel = document.querySelector('#live-break');
-      if (breakLabel) breakLabel.textContent = duration(shift.break_ms + Math.max(0,Date.now()+clockDelta-shift.pause_at));
-    }
-  }
+  if (label && shift) label.textContent = timer(worked(shift,Date.now()+clockDelta));
 },1000);
 
 setInterval(() => {

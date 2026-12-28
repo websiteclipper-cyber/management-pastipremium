@@ -62,7 +62,7 @@ export async function archiveEmployee(db, owner, id, now = Date.now()) {
     await tx.run('UPDATE users SET archived_day=? WHERE id=?', workday(now), id);
     await tx.run('DELETE FROM sessions WHERE user_id=?', id);
     await tx.run('DELETE FROM subscriptions WHERE user_id=?', id);
-    await tx.run('UPDATE shifts SET detached_at=? WHERE user_id=? AND end_at IS NULL AND detached_at IS NULL', now, id);
+    await tx.run('UPDATE shifts SET detached_at=?, pause_at=NULL WHERE user_id=? AND end_at IS NULL AND detached_at IS NULL', now, id);
     await audit(tx, owner, 'archive_employee', 'user', id, {});
     return { ok: true };
   });
@@ -224,26 +224,22 @@ export async function attendanceAction(db, user, data, now = Date.now()) {
       await audit(tx, user, 'check_in', 'shift', id, { time: now });
       return { id };
     }
-    requireValue(shift, 'Belum ada sesi kerja yang berjalan.');
-    if (action === 'pause') {
-      requireValue(!shift.pause_at, 'Istirahat sudah dimulai.');
-      await tx.run('UPDATE shifts SET pause_at=? WHERE id=?', now, shift.id);
-    } else if (action === 'resume') {
-      requireValue(shift.pause_at, 'Kamu sedang tidak beristirahat.');
-      await tx.run('UPDATE shifts SET pause_at=NULL, break_ms=break_ms+? WHERE id=?', Math.max(0, now - shift.pause_at), shift.id);
-    } else if (action === 'out') {
-      const reason = clean(data.reason);
-      const time = elapsed(shift, now);
-      if (time.effective < shift.minutes * minute && !reason) {
-        const permission = await tx.get(`SELECT id FROM daily_requests
-          WHERE user_id=? AND day=? AND kind='early_leave' AND status='approved'`, user.id, shift.day);
-        requireValue(permission, 'Tuliskan alasan jika durasi kerja masih kurang.');
-      }
-      await tx.run('UPDATE shifts SET end_at=?, pause_at=NULL, break_ms=?, early_reason=? WHERE id=?', now, time.breakMs, reason || null, shift.id);
-    } else {
-      throw new RequestError(400, 'Tindakan absensi tidak dikenal.');
+    requireValue(action === 'out', 'Tindakan absensi tidak dikenal.');
+    const requestedId = data.shiftId;
+    if (integer(requestedId, 1, Number.MAX_SAFE_INTEGER) && shift?.id !== requestedId) {
+      const closed = await tx.get('SELECT id FROM shifts WHERE id=? AND user_id=? AND auto_checkout_at IS NOT NULL', requestedId, user.id);
+      if (closed) return { id: closed.id };
     }
-    await audit(tx, user, action, 'shift', shift.id, { time: now, reason: action === 'out' ? clean(data.reason) : undefined });
+    requireValue(shift && (requestedId == null || requestedId === shift.id), 'Belum ada sesi kerja yang berjalan.');
+    const reason = clean(data.reason);
+    const time = elapsed(shift, now);
+    if (time.effective < shift.minutes * minute && !reason) {
+      const permission = await tx.get(`SELECT id FROM daily_requests
+        WHERE user_id=? AND day=? AND kind='early_leave' AND status='approved'`, user.id, shift.day);
+      requireValue(permission, 'Tuliskan alasan jika durasi kerja masih kurang.');
+    }
+    await tx.run('UPDATE shifts SET end_at=?, pause_at=NULL, early_reason=? WHERE id=?', now, reason || null, shift.id);
+    await audit(tx, user, action, 'shift', shift.id, { time: now, reason });
     return { id: shift.id };
   });
 }
@@ -382,11 +378,9 @@ export async function resolveBlocker(db, user, id, data, now = Date.now()) {
 export async function requestCorrection(db, user, data, now = Date.now()) {
   const start = parseLocal(data.start);
   const end = parseLocal(data.end);
-  const breaks = data.breaks;
   const reason = clean(data.reason);
   requireValue((data.shiftId == null || integer(data.shiftId, 1, Number.MAX_SAFE_INTEGER)) && Number.isFinite(start) && Number.isFinite(end)
-    && start < end && end <= now && integer(breaks, 0, Math.floor((end - start) / minute)) && reason,
-    'Periksa jam masuk, jam pulang, durasi istirahat, dan alasan.');
+    && start < end && end <= now && reason, 'Periksa jam masuk, jam pulang, dan alasan.');
   return db.transaction(async tx => {
     await requireActiveEmployee(tx, user.id);
     const day = workday(start);
@@ -406,7 +400,10 @@ export async function requestCorrection(db, user, data, now = Date.now()) {
     requireValue(!await tx.get("SELECT id FROM corrections WHERE shift_id=? AND status='pending'", shift.id),
       'Koreksi untuk absensi ini masih menunggu persetujuan.');
     await checkOverlap(tx, shift, start, end, now);
-    if (!shift.end_at) await tx.run('UPDATE shifts SET detached_at=COALESCE(detached_at,?) WHERE id=?', now, shift.id);
+    const breaks = Math.floor(Math.min(elapsed(shift, now).breakMs, end - start) / minute);
+    if (shift.end_at == null && shift.detached_at == null) {
+      await tx.run('UPDATE shifts SET detached_at=?, pause_at=NULL WHERE id=?', now, shift.id);
+    }
     const id = await tx.insert(`
       INSERT INTO corrections(shift_id,start_at,end_at,break_minutes,reason,created_at) VALUES(?,?,?,?,?,?)
     `, shift.id, start, end, breaks, reason, now);
@@ -432,7 +429,9 @@ export async function decideCorrection(db, user, id, data, now = Date.now()) {
     const old = await tx.get('SELECT * FROM shifts WHERE id=?', correction.shift_id);
     if (status === 'approved') {
       await checkOverlap(tx, old, correction.start_at, correction.end_at, now);
-      await tx.run('UPDATE shifts SET start_at=?,end_at=?,corrected_break=?,pause_at=NULL,detached_at=NULL,provisional=0,early_reason=? WHERE id=?', correction.start_at, correction.end_at, correction.break_minutes, correction.reason, old.id);
+      await tx.run(`UPDATE shifts SET start_at=?,end_at=?,corrected_break=?,pause_at=NULL,detached_at=NULL,
+        provisional=0,early_reason=?,auto_checkout_at=NULL WHERE id=?`,
+      correction.start_at, correction.end_at, correction.break_minutes, correction.reason, old.id);
     }
     await tx.run('UPDATE corrections SET status=?,response=?,reviewed_at=? WHERE id=?', status, response || null, now, id);
     await audit(tx, user, 'correction_' + status, 'shift', old.id, { previous: old, correctionId: id, response });

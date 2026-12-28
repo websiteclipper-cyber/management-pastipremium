@@ -21,17 +21,17 @@ Buka [setup owner](http://127.0.0.1:4318/) pada komputer server. Buat akun owner
 
 ## Aturan awal
 
-- Durasi 480 menit efektif dari check-in hingga check-out setelah dikurangi istirahat yang dicatat. Jam kerja ditampilkan dalam WIB. Sesi yang selesai setelah tengah malam tetap mengikuti tanggal check-in.
+- Durasi kerja sesi baru dihitung langsung dari check-in hingga check-out, dengan target awal 480 menit. Pengurangan istirahat yang sudah tercatat tetap diperhitungkan pada absensi lama. Jam kerja ditampilkan dalam WIB. Sesi yang selesai setelah tengah malam tetap mengikuti tanggal check-in.
 - Kuota 20 video yang disetujui. Setiap video sah berikutnya mendapat Rp500. Tarif dan target mengikuti pengaturan saat sesi dibuat.
 - Karyawan dapat mengajukan izin tidak masuk, izin pulang lebih awal, atau penyesuaian target untuk satu tanggal kerja. Setelah owner menyetujui, alasan tampil di rekap absensi dan ekspor CSV. Owner juga dapat menetapkan target langsung dengan alasan. Target harian dipakai untuk evaluasi produksi dan kuota dasar sesi dipakai untuk menghitung insentif.
 - Jadwal awal Senin–Jumat. Jam pengingat check-in kosong sampai owner mengisinya. Durasi, kuota, tarif, jadwal, dan jam pengingat dapat diubah.
-- Pengingat progres mengikuti setengah durasi kerja. Pengingat check-out muncul saat target durasi tercapai dan disusul pengingat koreksi jika check-out belum tercatat satu jam kemudian.
+- Pengingat progres mengikuti setengah durasi kerja. Jika sesi masih aktif saat target durasi tercapai, server mencatat check-out otomatis pada waktu target terpenuhi dan mengirim notifikasi. Karyawan bisa mengajukan koreksi jika jam pulang aktual berbeda.
 - Pemeriksaan otomatis mencakup format URL serta duplikat yang bisa dikenali. Owner tetap mengecek apakah video bisa dibuka, berasal dari akun penugasan, dan sesuai brief. Link pendek dari platform yang tidak bisa diidentifikasi perlu diperiksa saat review.
 - Status Dibayar dicatat setelah pembayaran oleh owner. Aplikasi menyimpan rincian video untuk setiap catatan pembayaran.
 
 ## Penghasilan
 
-Karyawan atau owner bisa mengatur satu hari libur Senin–Minggu dari menu **Penghasilan**. Pilihan berlaku mulai minggu yang dipilih dan berulang sampai diubah. Pada hari terjadwal, jam mulai fleksibel dengan target 8 jam efektif.
+Karyawan atau owner bisa mengatur satu hari libur Senin–Minggu dari menu **Penghasilan**. Pilihan berlaku mulai minggu yang dipilih dan berulang sampai diubah. Pada hari terjadwal, jam mulai fleksibel dengan target 8 jam kerja.
 
 Tarif estimasi berasal dari Rp800.000 dibagi jam terjadwal pada bulan yang dipilih. Estimasi memakai absensi selesai atau hasil koreksi yang disetujui, dengan perhitungan sampai 8 jam per hari terjadwal. Menu **Insentif** mencatat bonus video dan pembayarannya.
 
@@ -50,7 +50,7 @@ Tarif estimasi berasal dari Rp800.000 dibagi jam terjadwal pada bulan yang dipil
 | `PUBLIC_ORIGIN` | Alamat HTTPS yang digunakan tim, tanpa garis miring di akhir. Opsional jika domain sudah dikenali dari environment variables sistem Vercel. |
 | `VAPID_SUBJECT` | Email kontak pengelola Web Push, misalnya `mailto:admin@domain-bisnis.id` |
 
-Produksi memakai Vercel Cron setiap menit untuk mengecek pengingat. Jadwal ini memerlukan paket Vercel yang mendukung interval tersebut. [Batas Vercel Cron](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
+Produksi memakai Vercel Cron setiap menit untuk menjalankan check-out otomatis dan mengecek pengingat. Jadwal ini memerlukan paket Vercel yang mendukung interval tersebut. [Batas Vercel Cron](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
 
 ### Pemulihan password owner
 

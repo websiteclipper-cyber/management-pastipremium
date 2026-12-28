@@ -57,7 +57,7 @@ export function openStore(path) {
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), day TEXT NOT NULL,
       start_at INTEGER NOT NULL, end_at INTEGER, pause_at INTEGER, break_ms INTEGER NOT NULL DEFAULT 0,
       corrected_break INTEGER, detached_at INTEGER, provisional INTEGER NOT NULL DEFAULT 0, minutes INTEGER NOT NULL, target INTEGER NOT NULL,
-      rate INTEGER NOT NULL, early_reason TEXT,
+      rate INTEGER NOT NULL, early_reason TEXT, auto_checkout_at INTEGER,
       UNIQUE (user_id, day)
     );
     CREATE UNIQUE INDEX IF NOT EXISTS current_shift ON shifts(user_id)
@@ -142,8 +142,12 @@ export function openStore(path) {
   if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'archived_day')) {
     db.exec('ALTER TABLE users ADD COLUMN archived_day TEXT');
   }
-  if (!db.prepare('PRAGMA table_info(shifts)').all().some(column => column.name === 'provisional')) {
+  const shiftColumns = db.prepare('PRAGMA table_info(shifts)').all().map(column => column.name);
+  if (!shiftColumns.includes('provisional')) {
     db.exec('ALTER TABLE shifts ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!shiftColumns.includes('auto_checkout_at')) {
+    db.exec('ALTER TABLE shifts ADD COLUMN auto_checkout_at INTEGER');
   }
   migratePayrollWeekday(db);
   return sqliteDatabase(db);
@@ -210,8 +214,8 @@ export async function seedDemo(db, now = Date.now()) {
       INSERT INTO shifts(user_id,day,start_at,end_at,break_ms,minutes,target,rate,early_reason)
       VALUES (?,?,?,?,?,480,20,500,?)
     `;
-    const n = await tx.insert(addShift, nadia, day, start, null, 30 * minute, null);
-    const d = await tx.insert(addShift, dimas, day, earlier, now - 10 * minute, 50 * minute, null);
+    const n = await tx.insert(addShift, nadia, day, start, null, 0, null);
+    const d = await tx.insert(addShift, dimas, day, earlier, now - 10 * minute, 0, null);
     const s = await tx.insert(addShift, salsa, day, start, now - 25 * minute, 0, 'Izin pulang lebih awal');
     const p = await tx.insert(addShift, nadia, previous, timestamp(previous, '08:00'), timestamp(previous, '17:00'), 60 * minute, null);
     const insert = `
