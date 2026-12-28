@@ -200,7 +200,7 @@ tbody tr:hover { background: #fbfcfb; }
 .work-time > span, .work-time > small { display: block; font-size: 12px; color: var(--muted); font-weight: 650; }
 .work-time > strong { display: block; color: #214a3d; font-variant-numeric: tabular-nums; font-size: clamp(42px,6vw,64px); font-weight: 800; letter-spacing: -.075em; line-height: 1.1; margin-block: 5px 3px; }
 .work-time > .progress { margin-top: 12px; }
-.time-details { display: grid; grid-template-columns: repeat(3,1fr); gap: 9px; margin-inline: 17px; padding-block: 11px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.time-details { display: grid; grid-template-columns: repeat(2,1fr); gap: 9px; margin-inline: 17px; padding-block: 11px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .time-details dt { color: var(--muted); font-size: 10px; }
 .time-details dd { font-weight: 800; margin-top: 3px; font-size: 13px; }
 .panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 14px 17px 6px; }

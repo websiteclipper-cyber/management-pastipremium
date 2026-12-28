@@ -9,7 +9,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { postgresDatabase } from '../src/database.js';
 import { createApp } from '../src/server.js';
 import { openStore, initializeStore, setSetting, getSetting } from '../src/store.js';
-import { minute, workday, timestamp, videoLink } from '../src/domain.js';
+import { elapsed, minute, workday, timestamp, videoLink } from '../src/domain.js';
 import { addDays, mondayOf } from '../src/payroll.js';
 import {
   attendanceAction, requestCorrection, decideCorrection, addBlocker, resolveBlocker,
@@ -20,7 +20,7 @@ import {
 } from '../src/operations.js';
 import { deliverPush, scheduleReminders, validSubscription } from '../src/reminders.js';
 import { gmailRecoveryMailer } from '../src/recovery-email.js';
-import { attendanceEntries, attendanceView, contentView, dailyPlan, dailyRequestsView, incentiveView, payrollView, stockView } from '../public/views.js';
+import { attendanceEntries, attendanceView, contentView, dailyPlan, dailyRequestsView, employeeHome, incentiveView, payrollView, stockView } from '../public/views.js';
 import { resolveTikTokVideoId } from '../src/tiktok-preview.js';
 import vercelHandler from '../api/index.js';
 
@@ -169,8 +169,6 @@ for (const [name, open] of backends) {
     const began = timestamp(monday,'10:00');
     const { id } = await attendanceAction(db,employee,{action:'in'},began);
     assert.equal((await db.get('SELECT minutes FROM shifts WHERE id=?',id)).minutes,480);
-    await attendanceAction(db,employee,{action:'pause'},began + 4 * hour);
-    await attendanceAction(db,employee,{action:'resume'},began + 5 * hour);
     await attendanceAction(db,employee,{action:'out'},began + 10 * hour);
 
     const short = timestamp(wednesday,'11:00');
@@ -188,14 +186,14 @@ for (const [name, open] of backends) {
     assert.equal(entry.estimate.plannedMs,208 * hour);
     assert.equal(entry.estimate.creditedMs,12 * hour);
     assert.equal(entry.estimate.amount,46154);
-    assert.equal(entry.estimate.days.find(row => row.day === monday).actualMs,9 * hour);
+    assert.equal(entry.estimate.days.find(row => row.day === monday).actualMs,10 * hour);
     assert.match(payrollView(state,false),/Rp46\.154/);
     assert.match(payrollView(state,false),/Rp3\.846,15\/jam/);
     const team = await appState(db,owner,params,now);
     assert.equal(team.payroll.employees.find(entry => entry.id === 3).estimate,null);
 
     const { id: correction } = await requestCorrection(db,employee,{
-      shiftId:shortId,start:wednesday + 'T11:00',end:wednesday + 'T17:00',breaks:0,reason:'Perbaiki checkout',
+      shiftId:shortId,start:wednesday + 'T11:00',end:wednesday + 'T17:00',reason:'Perbaiki checkout',
     },now);
     assert.equal((await readEmployee()).payroll.employees[0].estimate.creditedMs,12 * hour);
     await decideCorrection(db,owner,correction,{status:'approved'},now);
@@ -242,17 +240,21 @@ for (const [name, open] of backends) {
     assert.match(payrollView(state,false),/<option value="7">Minggu<\/option>/);
   });
 
-  test(`counts only effective work, keeps the actual checkout, and audits approved corrections (${name})`, async t => {
+  test(`counts work from check-in, keeps manual checkout, and audits approved corrections (${name})`, async t => {
     const db = await fixture(t, open);
     const { id } = await attendanceAction(db,employee,{action:'in'},start);
-    await attendanceAction(db,employee,{action:'pause'},start + 3 * 60 * minute);
-    await attendanceAction(db,employee,{action:'resume'},start + 4 * 60 * minute);
-    await assert.rejects(() => attendanceAction(db,employee,{action:'out'},start + 8.5 * 60 * minute),/Tuliskan alasan/);
+    await assert.rejects(() => attendanceAction(db,employee,{action:'pause'},start + minute),/Tindakan absensi tidak dikenal/);
+    await assert.rejects(() => attendanceAction(db,employee,{action:'resume'},start + 2 * minute),/Tindakan absensi tidak dikenal/);
+    await assert.rejects(() => attendanceAction(db,employee,{action:'out'},start + 7.5 * 60 * minute),/Tuliskan alasan/);
     const end = start + 9 * 60 * minute;
-    await attendanceAction(db,employee,{action:'out'},end);
-    assert.deepEqual({ ...(await db.get('SELECT end_at,break_ms FROM shifts WHERE id=?', id)) },{end_at:end,break_ms:60*minute});
+    await attendanceAction(db,employee,{action:'out',shiftId:id},end);
+    await scheduleReminders(db,end + minute);
+    const finished = await db.get('SELECT * FROM shifts WHERE id=?', id);
+    assert.equal(finished.end_at,end);
+    assert.equal(finished.auto_checkout_at,null);
+    assert.equal(elapsed(finished).effective,end-start);
     const { id: correction } = await requestCorrection(db,employee,{
-      shiftId:id,start:day + 'T10:00',end:day + 'T19:10',breaks:60,reason:'Menyelesaikan revisi',
+      shiftId:id,start:day + 'T10:00',end:day + 'T19:10',reason:'Menyelesaikan revisi',
     },end + 15 * minute);
     await decideCorrection(db,owner,correction,{status:'approved'},end + 20 * minute);
     const event = await db.get("SELECT detail FROM audit WHERE action='correction_approved'");
@@ -265,7 +267,7 @@ for (const [name, open] of backends) {
     const night = day + 'T23:00';
     const morning = '2026-12-17T08:00';
     const now = timestamp('2026-12-17','09:00');
-    const { id } = await requestCorrection(db,employee,{start:night,end:morning,breaks:60,reason:'Lupa check-in'},now);
+    const { id } = await requestCorrection(db,employee,{start:night,end:morning,reason:'Lupa check-in'},now);
     const shift = await db.get('SELECT * FROM shifts');
     assert.equal(shift.day,day);
     assert.equal(shift.provisional,1);
@@ -277,7 +279,7 @@ for (const [name, open] of backends) {
     assert.equal(submitted.inserted,1);
     assert.equal(workday(timestamp('2026-12-17')), '2026-12-17');
     await assert.rejects(() => requestCorrection(db,employee,{
-      start:'2026-12-17T06:00',end:'2026-12-17T09:00',breaks:0,reason:'Tumpang tindih',
+      start:'2026-12-17T06:00',end:'2026-12-17T09:00',reason:'Tumpang tindih',
     },now),/bertumpang tindih/);
   });
 
@@ -348,27 +350,41 @@ for (const [name, open] of backends) {
     assert.equal(paid.bonusVideos.find(v => v.id === custom.videoId).amount,2000);
   });
 
-  test(`suppresses reminders during open blockers, queues push, and deduplicates events (${name})`, async t => {
+  test(`automatically checks out at the recorded target and queues each event once (${name})`, async t => {
     const db = await fixture(t, open);
     const endpoint = 'https://fcm.googleapis.com/fcm/send/example';
     const subscription = {endpoint,keys:{p256dh:'a'.repeat(87),auth:'a'.repeat(22)}};
     assert.equal(validSubscription(subscription),true);
     assert.equal(validSubscription({...subscription,endpoint:'https://fcm.googleapis.com.example.net/a'}),false);
     await db.run('INSERT INTO subscriptions(user_id,endpoint,subscription) VALUES(?,?,?)', employee.id,endpoint,JSON.stringify(subscription));
-    await attendanceAction(db,employee,{action:'in'},start);
+    const { id: shiftId } = await attendanceAction(db,employee,{action:'in'},start);
+    const params = new URLSearchParams({ day });
+    const home = employeeHome(await appState(db,employee,params,start),employee);
+    assert.match(home,/<dt>Check-out otomatis<\/dt><dd>18\.00<\/dd>/);
+    assert.doesNotMatch(home,/Istirahat|Lanjut kerja/);
     const {id} = await addBlocker(db,employee,{kind:'Unggahan gagal',note:'Akun sedang bermasalah'},start+minute);
     await scheduleReminders(db,start+4*60*minute);
     assert.equal((await db.get("SELECT COUNT(*) AS n FROM notifications WHERE event_key LIKE 'shift:%:progress'")).n,0);
     await resolveBlocker(db,owner,id,{resolution:'Akses sudah diperbaiki'},start+4*60*minute);
     await scheduleReminders(db,start+5*60*minute);
     await scheduleReminders(db,start+5*60*minute+30_000);
-    await scheduleReminders(db,start+8*60*minute);
-    await scheduleReminders(db,start+9*60*minute);
+    const end = start + 480 * minute;
+    await scheduleReminders(db,end - 1);
+    assert.equal((await db.get('SELECT end_at FROM shifts WHERE id=?',shiftId)).end_at,null);
+    const processedAt = end + 55_000;
+    await Promise.all([scheduleReminders(db,processedAt),scheduleReminders(db,processedAt + 1)]);
+    assert.deepEqual({ ...(await db.get('SELECT end_at,auto_checkout_at FROM shifts WHERE id=?',shiftId)) },
+      {end_at:end,auto_checkout_at:processedAt});
+    assert.deepEqual(await attendanceAction(db,employee,{action:'out',shiftId},processedAt + 2),{id:shiftId});
+    const state = await appState(db,employee,params,processedAt);
+    assert.equal(state.active,null);
+    assert.match(attendanceView(state,false,employee),/Check-out otomatis/);
+    assert.match(attendanceView(await appState(db,owner,params,processedAt),true,owner),/Check-out otomatis/);
     const events = (await db.all(`
       SELECT event_key FROM notifications n JOIN push_queue q ON n.id=q.notification_id
       WHERE event_key LIKE 'shift:%' ORDER BY n.id
     `)).map(row => row.event_key.split(':').at(-1));
-    assert.deepEqual(events,['progress','checkout','missing']);
+    assert.deepEqual(events,['progress','auto-checkout']);
     const queued = (await db.get('SELECT COUNT(*) AS count FROM push_queue')).count;
     await db.run('UPDATE push_queue SET next_attempt=?', Date.now() - 1);
     const delivered = [];
@@ -377,6 +393,35 @@ for (const [name, open] of backends) {
     assert.equal(delivered.length, queued);
     assert.equal(new Set(delivered).size, queued);
     assert.equal((await db.get('SELECT COUNT(*) AS count FROM push_queue')).count, 0);
+    const { id: correctionId } = await requestCorrection(db,employee,{
+      shiftId,start:day + 'T10:00',end:day + 'T17:45',reason:'Pulang lebih awal',
+    },processedAt);
+    await decideCorrection(db,owner,correctionId,{status:'approved'},processedAt);
+    const corrected = await db.get('SELECT * FROM shifts WHERE id=?',shiftId);
+    assert.equal(corrected.auto_checkout_at,null);
+    assert.equal(elapsed(corrected).effective,465 * minute);
+  });
+
+  test(`closes overnight sessions using their saved duration and completed legacy breaks (${name})`, async t => {
+    const db = await fixture(t, open);
+    const night = timestamp(day,'20:00');
+    const settings = await getSetting(db,'business');
+    await setSetting(db,'business',{...settings,minutes:360});
+    const { id } = await attendanceAction(db,employee,{action:'in'},night);
+    await db.run('UPDATE shifts SET break_ms=?, pause_at=? WHERE id=?',30 * minute,night + 120 * minute,id);
+    await setSetting(db,'business',settings);
+    const end = night + 390 * minute;
+    await scheduleReminders(db,end + minute);
+    const shift = await db.get('SELECT * FROM shifts WHERE id=?',id);
+    assert.equal(shift.day,day);
+    assert.equal(shift.end_at,end);
+    assert.equal(shift.pause_at,null);
+    assert.equal(elapsed(shift).effective,360 * minute);
+    const { id: correctionId } = await requestCorrection(db,employee,{
+      shiftId:id,start:day + 'T20:00',end:'2026-12-17T03:00',reason:'Menyelesaikan pekerjaan',
+    },end + 31 * minute);
+    await decideCorrection(db,owner,correctionId,{status:'approved'},end + 31 * minute);
+    assert.equal(elapsed(await db.get('SELECT * FROM shifts WHERE id=?',id)).effective,390 * minute);
   });
 
   test(`applies approved leave and daily targets while keeping the session bonus quota (${name})`, async t => {

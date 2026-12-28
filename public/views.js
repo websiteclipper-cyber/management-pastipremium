@@ -11,10 +11,13 @@ export const dateLabel = (date, long = false) => date ? (long ? longFormat : mon
 export const clockLabel = value => value == null ? '—' : timeFormat.format(value);
 export const localInput = value => new Date(value + 7 * 3600_000).toISOString().slice(0, 16);
 export const rupiah = value => 'Rp' + Number(value || 0).toLocaleString('id-ID');
-export const worked = (shift, now) => shift.provisional ? 0 : Math.max(0,
-  (shift.end_at ?? shift.detached_at ?? now) - shift.start_at - (shift.corrected_break == null
-    ? shift.break_ms + (shift.pause_at ? Math.max(0, (shift.end_at ?? shift.detached_at ?? now) - shift.pause_at) : 0)
-    : shift.corrected_break * 60_000));
+function recordedBreak(shift) {
+  if (shift.corrected_break != null) return shift.corrected_break * 60_000;
+  const recordedEnd = shift.end_at ?? shift.detached_at;
+  return shift.break_ms + (recordedEnd == null || shift.pause_at == null ? 0 : Math.max(0, recordedEnd - shift.pause_at));
+}
+export const worked = (shift, now) => shift.provisional ? 0
+  : Math.max(0, (shift.end_at ?? shift.detached_at ?? now) - shift.start_at - recordedBreak(shift));
 export function duration(ms, compact = false) {
   const minutes = Math.max(0, Math.floor(ms / 60_000));
   const hours = Math.floor(minutes / 60);
@@ -24,13 +27,17 @@ export function timer(ms) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   return [Math.floor(seconds / 3600), Math.floor(seconds % 3600 / 60), seconds % 60].map(n => String(n).padStart(2,'0')).join(':');
 }
-export const shiftStatus = (s, now) => !s ? 'none' : s.end_at ? (worked(s, now) >= s.minutes * 60_000 ? 'done' : 'short')
-  : s.detached_at || (!s.pause_at && worked(s, now) >= (s.minutes + 60) * 60_000) ? 'missing' : s.pause_at ? 'break' : 'working';
+export function shiftStatus(shift, now) {
+  if (!shift) return 'none';
+  if (shift.auto_checkout_at != null) return 'auto_checkout';
+  if (shift.end_at != null) return worked(shift, now) >= shift.minutes * 60_000 ? 'done' : 'short';
+  return shift.detached_at != null ? 'missing' : 'working';
+}
 export const submissionShift = s => (s.attendance.find(a => a.day === s.day && !a.provisional)
   ?? (s.day === s.today ? s.active : null));
 const states = {
   none: ['Belum masuk','gray'], done: ['Selesai','green'], short: ['Durasi kurang','orange'],
-  missing: ['Perlu koreksi','orange'], break: ['Istirahat','orange'], working: ['Sedang bekerja','green'],
+  missing: ['Perlu koreksi','orange'], working: ['Sedang bekerja','green'], auto_checkout: ['Check-out otomatis','green'],
   leave: ['Izin disetujui','green'], early_leave: ['Izin pulang awal','green'], rest: ['Libur mingguan','gray'],
   pending: ['Menunggu review','orange'], approved: ['Disetujui','green'], revision: ['Perlu revisi','orange'],
   rejected: ['Ditolak','red'], paid: ['Dibayar','green'],
@@ -187,14 +194,11 @@ export function employeeHome(s, user) {
   const target = plan.target;
   const approved = shift?.approved || 0;
   const pending = shift?.pending || 0;
-  const paused = shift?.pause_at;
-  const finished = shift?.end_at || shift?.detached_at;
-  const estimated = shift && !finished && !paused ? shift.start_at + shift.break_ms + shift.minutes * 60_000 : null;
+  const estimated = s.active ? shift.start_at + recordedBreak(shift) + shift.minutes * 60_000 : null;
   let actions = button('Check-in','sign-in','check-in','primary')
     + button('Lupa check-in?','','correct-missing','quiet-button');
   if (s.active) {
-    actions = button(paused ? 'Lanjut kerja' : 'Istirahat',paused ? 'play' : 'coffee',paused ? 'resume' : 'pause','primary')
-      + button('Check-out','sign-out','check-out','secondary');
+    actions = button('Check-out','sign-out','check-out','primary');
   } else if (shift) {
     const pendingCorrection = s.corrections.some(c => c.shift_id === shift.id && c.status === 'pending');
     actions = pendingCorrection ? '<span class="quiet">Menunggu persetujuan koreksi</span>'
@@ -207,11 +211,10 @@ export function employeeHome(s, user) {
   return pageHead('Hari ini', description, '<a class="button secondary" href="#pengajuan">' + icon('clipboard-text') + 'Pengajuan</a>' + button('Lapor kendala','flag','blocker','secondary'))
     + `<div class="employee-grid"><section class="panel time-panel">
       <div class="panel-head"><div><h2>Absensi kerja</h2><p>Halo, ${escape(user.name.split(' ')[0])}. Catat jam masuk dan pulangmu.</p></div>${badge(plan.status)}</div>
-      <div class="work-time"><span>Durasi kerja efektif</span><strong id="live-timer" data-current-id="${shift?.id || ''}">${timer(ms)}</strong>
+      <div class="work-time"><span>Durasi kerja</span><strong id="live-timer" data-current-id="${shift?.id || ''}">${timer(ms)}</strong>
         <small>${plan.rest && !shift ? 'Libur terjadwal' : 'Target ' + duration(minutes * 60_000)}</small>${plan.rest && !shift ? '' : progress(Math.floor(ms / 60_000),minutes)}</div>
       <dl class="time-details"><div><dt>Jam masuk</dt><dd>${clockLabel(shift?.provisional ? null : shift?.start_at)}</dd></div>
-        <div><dt>Istirahat</dt><dd id="live-break">${shift && !shift.provisional ? duration(shift.corrected_break == null ? shift.break_ms + (paused ? Math.max(0,(shift.detached_at ?? s.now) - paused) : 0) : shift.corrected_break * 60_000) : '—'}</dd></div>
-        <div><dt>${shift?.end_at ? 'Jam pulang' : 'Perkiraan selesai'}</dt><dd>${paused ? 'Setelah lanjut' : clockLabel(shift?.end_at || estimated)}</dd></div></dl>
+        <div><dt>${s.active ? 'Check-out otomatis' : 'Jam pulang'}</dt><dd>${clockLabel(shift?.end_at ?? estimated)}</dd></div></dl>
       <div class="panel-actions">${actions}
         ${s.active ? `<button class="text-link" type="button" data-act="correct" data-id="${shift.id}">Lupa check-out?</button>` : ''}
       </div>
@@ -240,7 +243,7 @@ function blockerCards(s, owner) {
 function correctionCards(s, owner) {
   return s.corrections.map(c => `<div class="case-row"><div class="notice-icon blue">${icon('note-pencil')}</div>
     <div class="case-copy"><strong>${owner ? escape(c.name) + ' · ' : ''}${dateLabel(c.day)}</strong>
-    <p>${clockLabel(c.start_at)}–${clockLabel(c.end_at)} WIB · Istirahat ${c.break_minutes} mnt · ${escape(c.reason)}</p>
+    <p>${clockLabel(c.start_at)}–${clockLabel(c.end_at)} WIB${c.break_minutes > 0 ? ' · Istirahat tercatat ' + c.break_minutes + ' mnt' : ''} · ${escape(c.reason)}</p>
     ${c.response ? `<small>${escape(c.response)}</small>` : ''}</div>
     ${c.status === 'pending' && owner ? `<div class="case-actions">${button('Setujui','check','decide-correction','secondary','data-id="' + c.id + '" data-status="approved"')}${button('Tolak','','decide-correction','quiet-button','data-id="' + c.id + '" data-status="rejected"')}</div>` : badge(c.status)}</div>`).join('');
 }
@@ -462,7 +465,7 @@ export function settingsView(s) {
     <form data-form="settings" class="settings-form">
       <label>Nama bisnis<input name="name" type="text" value="${escape(s.settings.name)}" maxlength="60" required></label>
       <div class="field-grid">
-        <label>Durasi efektif (menit)<input name="minutes" type="number" min="30" max="1440" value="${s.settings.minutes}" required></label>
+        <label>Durasi kerja (menit)<input name="minutes" type="number" min="30" max="1440" value="${s.settings.minutes}" required></label>
         <label>Target video harian<input name="target" type="number" min="1" max="300" value="${s.settings.target}" required></label>
         <label>Insentif per video (Rp)<input name="rate" type="number" min="0" max="1000000" value="${s.settings.rate}" required></label>
       </div>
@@ -543,7 +546,7 @@ export function stockView(s, owner, view) {
 
 export function sopView(s) {
   const parts = [
-    ['sign-in','Mulai kerja','Check-in saat benar-benar mulai. Target durasi saat ini ' + duration(s.settings.minutes * 60_000) + ' efektif. Gunakan tombol istirahat dan lanjut saat mengambil jeda.'],
+    ['sign-in','Mulai kerja','Check-in saat benar-benar mulai. Durasi dihitung sejak check-in dan sesi ditutup otomatis saat target jam kerja tercapai.'],
     ['video-camera','Setor hasil','Kumpulkan link video dari akun penugasan, satu link per baris. Owner meninjau video yang bisa dibuka dan sesuai brief. Satu link video yang dikenali hanya bisa diklaim sekali.'],
     ['target','Penuhi target','Target saat ini ' + s.settings.target + ' video disetujui per hari kerja. Video berstatus perlu revisi bisa dikirim ulang. Durasi kerja dan target video dicatat masing-masing.'],
     ['clipboard-text','Ajukan izin atau target','Pilih tanggal kerja dan isi alasan di menu Pengajuan. Izin dan perubahan target dicatat di rekap setelah owner menyetujuinya.'],

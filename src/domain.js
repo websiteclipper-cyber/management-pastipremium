@@ -35,9 +35,11 @@ export function parseLocal(value) {
 }
 
 export function elapsed(shift, now = Date.now()) {
-  const end = shift.end_at ?? shift.detached_at ?? now;
+  const recordedEnd = shift.end_at ?? shift.detached_at;
+  const end = recordedEnd ?? now;
+  // Preserve historical breaks and stop counting any open pause from the previous version.
   const breakMs = shift.corrected_break == null
-    ? shift.break_ms + (shift.pause_at == null ? 0 : Math.max(0, end - shift.pause_at))
+    ? shift.break_ms + (recordedEnd == null || shift.pause_at == null ? 0 : Math.max(0, recordedEnd - shift.pause_at))
     : shift.corrected_break * minute;
   return {
     effective: Math.max(0, end - shift.start_at - breakMs),
